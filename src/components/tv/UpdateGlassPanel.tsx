@@ -1,5 +1,13 @@
-import React, {useEffect, useRef} from 'react';
-import {Animated, Easing, Modal, StyleSheet, Text, View} from 'react-native';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {
+  Animated,
+  BackHandler,
+  Easing,
+  StyleSheet,
+  Text,
+  View,
+  findNodeHandle,
+} from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import {BlurView} from 'expo-blur';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
@@ -39,9 +47,9 @@ const toPlainNotes = (notes?: string): string => {
     .trim();
 };
 
-// Glass look (tvBuddy playlist menu): panel fill opacity and blur strength.
-const GLASS_FILL_OPACITY = 0.6;
-const GLASS_BLUR = 50;
+// Glass look (tvBuddy playlist menu): dark tint over a strong blur.
+const GLASS_FILL_OPACITY = 0.38;
+const GLASS_BLUR = 95;
 const ACCENT = '138,92,246';
 
 const formatBytes = (n: number): string => {
@@ -63,18 +71,33 @@ const GlassButton = ({
   primary,
   preferred,
   onPress,
+  buttonRef,
+  nextFocusLeft,
+  nextFocusRight,
+  nextFocusUp,
+  nextFocusDown,
 }: {
   label: string;
   icon: string;
   primary?: boolean;
   preferred?: boolean;
   onPress: () => void;
+  buttonRef?: (node: View | null) => void;
+  nextFocusLeft?: number;
+  nextFocusRight?: number;
+  nextFocusUp?: number;
+  nextFocusDown?: number;
 }) => (
   <TVFocusablePressable
+    ref={buttonRef}
     hasTVPreferredFocus={preferred}
     scaleFocused={1.05}
     focusedBorderColor="#FFFFFF"
     borderRadius={20}
+    nextFocusLeft={nextFocusLeft}
+    nextFocusRight={nextFocusRight}
+    nextFocusUp={nextFocusUp}
+    nextFocusDown={nextFocusDown}
     onPress={onPress}
     style={[styles.btn, primary && styles.btnPrimary]}>
     {({focused}) => (
@@ -105,6 +128,19 @@ const UpdateGlassPanel = () => {
   const ready = status === 'ready';
   const failed = status === 'error';
 
+  const [handles, setHandles] = useState<{
+    sec?: number;
+    pri?: number;
+    cancel?: number;
+  }>({});
+  const bindHandle = useCallback(
+    (slot: 'sec' | 'pri' | 'cancel') => (node: View | null) => {
+      const h = node ? findNodeHandle(node) ?? undefined : undefined;
+      setHandles(prev => (prev[slot] === h ? prev : {...prev, [slot]: h}));
+    },
+    [],
+  );
+
   // Fill width follows progress smoothly between the native 250 ms ticks.
   const fill = useRef(new Animated.Value(0)).current;
   const target = ready ? 1 : downloading ? progress : 0;
@@ -116,6 +152,17 @@ const UpdateGlassPanel = () => {
       useNativeDriver: false,
     }).start();
   }, [fill, target]);
+
+  // Trap hardware Back while the in-window overlay is open.
+  useEffect(() => {
+    if (!panel) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (downloading) cancelUpdateDownload();
+      else dismiss();
+      return true;
+    });
+    return () => sub.remove();
+  }, [panel, downloading, dismiss]);
 
   if (!panel) return null;
   const notes = toPlainNotes(panel.notes);
@@ -151,45 +198,37 @@ const UpdateGlassPanel = () => {
   });
 
   return (
-    <Modal
-      transparent
-      animationType="fade"
-      visible
-      onRequestClose={() => {
-        if (downloading) cancelUpdateDownload();
-        else dismiss();
-      }}>
-      <View style={styles.scrim}>
-        <View style={styles.glass}>
-          {/* Strong blur under a dark ~30% fill (see styles.glass / tint). */}
-          <BlurView
-            intensity={GLASS_BLUR}
-            tint="dark"
-            experimentalBlurMethod="dimezisBlurView"
-            style={StyleSheet.absoluteFill}
-          />
-          <View pointerEvents="none" style={styles.tint} />
+    <View style={styles.scrim}>
+      <View style={styles.glass}>
+        {/* Strong blur under a dark ~38% fill (rendered in-window so BlurView
+            captures and blurs the live screen behind it). */}
+        <BlurView
+          intensity={GLASS_BLUR}
+          tint="dark"
+          experimentalBlurMethod="dimezisBlurView"
+          style={StyleSheet.absoluteFill}
+        />
+        <View pointerEvents="none" style={styles.tint} />
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.02)', 'rgba(255,255,255,0.05)']}
+          start={{x: 0, y: 0}}
+          end={{x: 1, y: 1}}
+          style={StyleSheet.absoluteFill}
+        />
+
+        {/* Download progress: the glass fills left to right. */}
+        <Animated.View pointerEvents="none" style={[styles.fillClip, {width: fillWidth}]}>
           <LinearGradient
-            pointerEvents="none"
-            colors={['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.02)', 'rgba(255,255,255,0.05)']}
+            colors={[`rgba(${ACCENT},0.42)`, 'rgba(167,139,250,0.30)']}
             start={{x: 0, y: 0}}
-            end={{x: 1, y: 1}}
+            end={{x: 1, y: 0}}
             style={StyleSheet.absoluteFill}
           />
+          <View style={styles.fillEdge} />
+        </Animated.View>
 
-          {/* Download progress: the glass fills left to right. */}
-          <Animated.View pointerEvents="none" style={[styles.fillClip, {width: fillWidth}]}>
-            <LinearGradient
-              colors={[`rgba(${ACCENT},0.42)`, 'rgba(167,139,250,0.30)']}
-              start={{x: 0, y: 0}}
-              end={{x: 1, y: 0}}
-              style={StyleSheet.absoluteFill}
-            />
-            <View style={styles.fillEdge} />
-          </Animated.View>
-
-          <View pointerEvents="none" style={styles.topEdge} />
-          <View pointerEvents="none" style={styles.rim} />
+        <View pointerEvents="none" style={styles.rim} />
 
           <View style={styles.header}>
             <View style={styles.iconBubble}>
@@ -242,19 +281,38 @@ const UpdateGlassPanel = () => {
           <View style={styles.actions}>
             {downloading ? (
               <GlassButton
+                buttonRef={bindHandle('cancel')}
                 label="Cancel"
                 icon="close"
                 preferred
+                nextFocusLeft={handles.cancel}
+                nextFocusRight={handles.cancel}
+                nextFocusUp={handles.cancel}
+                nextFocusDown={handles.cancel}
                 onPress={cancelUpdateDownload}
               />
             ) : ready ? (
               <>
-                <GlassButton label="Close" icon="close" onPress={dismiss} />
                 <GlassButton
+                  buttonRef={bindHandle('sec')}
+                  label="Close"
+                  icon="close"
+                  nextFocusLeft={handles.sec}
+                  nextFocusRight={handles.pri}
+                  nextFocusUp={handles.sec}
+                  nextFocusDown={handles.sec}
+                  onPress={dismiss}
+                />
+                <GlassButton
+                  buttonRef={bindHandle('pri')}
                   label="Install"
                   icon="package-variant-closed"
                   primary
                   preferred
+                  nextFocusLeft={handles.sec}
+                  nextFocusRight={handles.pri}
+                  nextFocusUp={handles.pri}
+                  nextFocusDown={handles.pri}
                   onPress={() => {
                     installDownloadedUpdate();
                   }}
@@ -262,37 +320,66 @@ const UpdateGlassPanel = () => {
               </>
             ) : failed ? (
               <>
-                <GlassButton label="Close" icon="close" onPress={dismiss} />
                 <GlassButton
+                  buttonRef={bindHandle('sec')}
+                  label="Close"
+                  icon="close"
+                  nextFocusLeft={handles.sec}
+                  nextFocusRight={handles.pri}
+                  nextFocusUp={handles.sec}
+                  nextFocusDown={handles.sec}
+                  onPress={dismiss}
+                />
+                <GlassButton
+                  buttonRef={bindHandle('pri')}
                   label="Retry"
                   icon="refresh"
                   primary
                   preferred
+                  nextFocusLeft={handles.sec}
+                  nextFocusRight={handles.pri}
+                  nextFocusUp={handles.pri}
+                  nextFocusDown={handles.pri}
                   onPress={panel.onUpdate}
                 />
               </>
             ) : (
               <>
-                <GlassButton label="Later" icon="clock-outline" onPress={dismiss} />
                 <GlassButton
+                  buttonRef={bindHandle('sec')}
+                  label="Later"
+                  icon="clock-outline"
+                  nextFocusLeft={handles.sec}
+                  nextFocusRight={handles.pri}
+                  nextFocusUp={handles.sec}
+                  nextFocusDown={handles.sec}
+                  onPress={dismiss}
+                />
+                <GlassButton
+                  buttonRef={bindHandle('pri')}
                   label="Update now"
                   icon="download"
                   primary
                   preferred
+                  nextFocusLeft={handles.sec}
+                  nextFocusRight={handles.pri}
+                  nextFocusUp={handles.pri}
+                  nextFocusDown={handles.pri}
                   onPress={panel.onUpdate}
                 />
               </>
             )}
           </View>
-        </View>
       </View>
-    </Modal>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
   scrim: {
-    flex: 1,
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 9999,
+    elevation: 99,
     backgroundColor: 'rgba(0, 0, 0, 0.28)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -303,11 +390,11 @@ const styles = StyleSheet.create({
     borderRadius: 28,
     overflow: 'hidden',
     padding: 28,
-    backgroundColor: `rgba(18, 22, 34, ${GLASS_FILL_OPACITY})`,
+    backgroundColor: 'transparent',
   },
   tint: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: `rgba(18, 22, 34, ${GLASS_FILL_OPACITY})`,
+    backgroundColor: `rgba(14, 18, 28, ${GLASS_FILL_OPACITY})`,
   },
   divider: {
     height: 1,
@@ -329,19 +416,11 @@ const styles = StyleSheet.create({
     width: 2,
     backgroundColor: 'rgba(255,255,255,0.55)',
   },
-  topEdge: {
-    position: 'absolute',
-    top: 0,
-    left: 18,
-    right: 18,
-    height: 1,
-    backgroundColor: 'rgba(255,255,255,0.30)',
-  },
   rim: {
     ...StyleSheet.absoluteFillObject,
     borderRadius: 28,
     borderWidth: 1.5,
-    borderColor: 'rgba(255,255,255,0.34)',
+    borderColor: 'rgba(255,255,255,0.28)',
   },
   header: {flexDirection: 'row', alignItems: 'center', marginBottom: 18},
   iconBubble: {

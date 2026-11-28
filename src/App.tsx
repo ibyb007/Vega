@@ -11,7 +11,7 @@ import WafWebViewDialog from './components/WafWebViewDialog';
 import ProviderSandboxHost from './components/ProviderSandboxHost';
 import AppDialogHost from './components/AppDialogHost';
 import UpdateGlassPanel from './components/tv/UpdateGlassPanel';
-import { showUpdatePanel } from './lib/zustand/updatePanelStore';
+import useUpdatePanelStore, { showUpdatePanel } from './lib/zustand/updatePanelStore';
 import { syncDohSettings } from './lib/services/dohService';
 import { syncWarpSettings } from './lib/services/warpService';
 import { syncByeDpiSettings } from './lib/services/byeDpiService';
@@ -151,6 +151,18 @@ export default function App() {
   const handleRequestContentFocus = useCallback((route: TVRoute) => {
     entryReturnTriggerRef.current[route]?.();
   }, []);
+
+  // Restore tab content focus when the in-window UpdateGlassPanel closes.
+  const updatePanelOpen = useUpdatePanelStore((s) => Boolean(s.panel));
+  const prevUpdatePanelOpenRef = useRef(false);
+  useEffect(() => {
+    const wasOpen = prevUpdatePanelOpenRef.current;
+    prevUpdatePanelOpenRef.current = updatePanelOpen;
+    if (wasOpen && !updatePanelOpen && !activeStream && !selectedItem) {
+      const t = setTimeout(() => handleRequestContentFocus(currentRoute), 50);
+      return () => clearTimeout(t);
+    }
+  }, [updatePanelOpen, activeStream, selectedItem, currentRoute, handleRequestContentFocus]);
 
   // Each screen registers its own "did I consume this back press?" handler
   // here, same as before.
@@ -365,7 +377,6 @@ export default function App() {
                   barStyle="light-content"
                 />
                 <AppDialogHost />
-                <UpdateGlassPanel />
 
                 {activeStream ? (
                   <TVPlayerScreen
@@ -532,6 +543,7 @@ export default function App() {
                   </View>
                 )}
 
+                <UpdateGlassPanel />
                 <WafWebViewDialog />
                 <ProviderSandboxHost />
               </View>
