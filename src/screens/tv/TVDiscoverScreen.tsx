@@ -720,11 +720,11 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
   // once on mount alongside `pendingDiscoverOpenItem` below.
   const [resumeHint, setResumeHint] = useState<DiscoverResumeHint | null>(null);
   const autoSelectedResumeSourceRef = useRef(false);
-  // One-shot results-view auto-focus guards:
+  // One-shot results-view auto-focus / visibility guards:
   // - autoFocusedFirstSourceRef: moves focus from Back to the 1st matched
   //   source poster once results arrive (skipped on resume / restore).
-  // - pendingPickerFocusRef: moves focus to Seasons & Quality when a user
-  //   clicks a matched source poster and its details/episodes finish loading.
+  // - pendingPickerFocusRef: keeps focus on the clicked source poster and
+  //   ensures Seasons & Quality is scrolled into sight once loaded.
   const autoFocusedFirstSourceRef = useRef<boolean>(
     Boolean(restoredState?.matchedAddonPosts?.length || restoredState?.activeSourcePost),
   );

@@ -337,14 +337,33 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
   const [seasonPickerVisible, setSeasonPickerVisible] = useState(false);
   const backFocusedRef = useRef(false);
   const hasMovedFromBackRef = useRef(false);
+  const sourcesSectionYRef = useRef(0);
   const episodesSectionYRef = useRef(0);
-  const pickerFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (pickerFocusTimerRef.current) clearTimeout(pickerFocusTimerRef.current);
-    },
-    [],
-  );
+  const pickerSubBlockBottomRef = useRef(0);
+  const resultsScrollYRef = useRef(0);
+  const resultsViewportHRef = useRef(SCREEN_HEIGHT);
+  const linkPickerRef = useRef<View | null>(null);
+  const pendingEnsurePickerVisibleRef = useRef(false);
+
+  const ensurePickerInSight = useCallback(() => {
+    if (!pendingEnsurePickerVisibleRef.current) return;
+    if (pickerSubBlockBottomRef.current <= 0 || episodesSectionYRef.current <= 0) return;
+    pendingEnsurePickerVisibleRef.current = false;
+    // Keep focus on the selected source poster; only scroll down the minimum
+    // needed if Seasons & Quality would otherwise fall below the viewport,
+    // without ever scrolling the selected poster off the top.
+    const curY = resultsScrollYRef.current;
+    const viewH = resultsViewportHRef.current;
+    const pickerBottom = episodesSectionYRef.current + pickerSubBlockBottomRef.current;
+    if (pickerBottom + 16 > curY + viewH) {
+      const maxScrollKeepingSources = Math.max(0, sourcesSectionYRef.current - 16);
+      const neededScroll = pickerBottom + 16 - viewH;
+      const nextY = Math.min(neededScroll, maxScrollKeepingSources);
+      if (nextY > curY) {
+        resultsScrollRef.current?.scrollTo({ x: 0, y: nextY, animated: true });
+      }
+    }
+  }, [resultsScrollRef]);
 
   const banner = resultsTarget?.banner || resultsTarget?.poster;
   const rawLinkList: Link[] = sourceInfo?.linkList || [];
@@ -397,9 +416,12 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
   ]);
 
   useEffect(() => {
+    if (!activeSourcePost || !sourceInfo) {
+      pickerSubBlockBottomRef.current = 0;
+      pendingEnsurePickerVisibleRef.current = false;
+      return;
+    }
     if (
-      !activeSourcePost ||
-      !sourceInfo ||
       loadingSourceInfo ||
       extractingLink ||
       isAwaitingEpisodes ||
@@ -407,19 +429,10 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
     ) {
       return;
     }
-    if (!consumePendingPickerFocus()) return;
-    if (hasSeasonPicker) {
-      if (pickerFocusTimerRef.current) clearTimeout(pickerFocusTimerRef.current);
-      // Scroll Episodes & Streams + Seasons & Quality cleanly into view first,
-      // then focus results:linkPicker once layout/scroll has settled so
-      // hasTVPreferredFocus does not leave the button off-screen.
-      const targetY = Math.max(0, episodesSectionYRef.current - 160);
-      resultsScrollRef.current?.scrollTo({ x: 0, y: targetY, animated: false });
-      pickerFocusTimerRef.current = setTimeout(() => {
-        pickerFocusTimerRef.current = null;
-        focusResultsItem('results:linkPicker');
-      }, 60);
+    if (consumePendingPickerFocus()) {
+      pendingEnsurePickerVisibleRef.current = hasSeasonPicker;
     }
+    ensurePickerInSight();
   }, [
     activeSourcePost,
     sourceInfo,
@@ -429,8 +442,7 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
     episodesLoading,
     hasSeasonPicker,
     consumePendingPickerFocus,
-    focusResultsItem,
-    resultsScrollRef,
+    ensurePickerInSight,
   ]);
 
 
@@ -690,6 +702,10 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
     matchedAddonPosts.length > 0 && sourcesRowFirstRef.current
       ? findNodeHandle(sourcesRowFirstRef.current) ?? undefined
       : undefined;
+  const linkPickerHandle =
+    hasSeasonPicker && linkPickerRef.current
+      ? findNodeHandle(linkPickerRef.current) ?? undefined
+      : undefined;
 
 
   return (
@@ -762,7 +778,13 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
         contentContainerStyle={[styles.resultsScrollContent, local.scrollContentTopClear]}
         showsVerticalScrollIndicator={false}
         scrollEventThrottle={16}
-        onScroll={onResultsScroll}
+        onLayout={(e) => {
+          resultsViewportHRef.current = e.nativeEvent.layout.height;
+        }}
+        onScroll={(e) => {
+          resultsScrollYRef.current = e.nativeEvent.contentOffset.y;
+          onResultsScroll(e);
+        }}
         onContentSizeChange={handleResultsContentSizeChange}
         // Clipping is OFF on purpose. With it on, every row scrolled out of
         // view is detached from the window, which broke two things here:
@@ -814,7 +836,12 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
           ) : null}
         </View>
 
-        <View style={styles.sectionContainer}>
+        <View
+          style={styles.sectionContainer}
+          onLayout={(e) => {
+            sourcesSectionYRef.current = e.nativeEvent.layout.y;
+          }}
+        >
           <Text style={styles.sectionHeader}>Matching Addon Sources</Text>
           {matchedAddonPosts.length === 0 ? (
             resultsLoading ? (
@@ -849,6 +876,7 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
                       if (isFirst) sourcesRowFirstRef.current = el;
                     }}
                     {...chain.propsFor(sourceKey)}
+                    nextFocusDown={linkPickerHandle}
                     hasTVPreferredFocus={
                       resumeHint
                         ? shouldPreferResultsFocus(sourceKey, isResumeSource)
@@ -910,6 +938,7 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
             style={styles.sectionContainer}
             onLayout={(e) => {
               episodesSectionYRef.current = e.nativeEvent.layout.y;
+              ensurePickerInSight();
             }}
           >
             <Text style={styles.sectionHeader}>
@@ -934,7 +963,14 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
             ) : (
               <View style={styles.pickerSection}>
                 {hasSeasonPicker && (
-                  <View style={styles.subBlock}>
+                  <View
+                    style={styles.subBlock}
+                    onLayout={(e) => {
+                      pickerSubBlockBottomRef.current =
+                        e.nativeEvent.layout.y + e.nativeEvent.layout.height;
+                      ensurePickerInSight();
+                    }}
+                  >
                     <Text style={styles.subHeader}>Seasons &amp; Quality</Text>
                     {/* Single trigger button that opens the season/quality
                         picker popup below -- same picker TVDetailsScreen
@@ -943,7 +979,10 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
                         stop here regardless of how many options exist. */}
                     <TVFocusablePressable
                       key={keyFor('results:linkPicker')}
-                      ref={(el) => setItemRef('results:linkPicker', el)}
+                      ref={(el) => {
+                        linkPickerRef.current = el;
+                        setItemRef('results:linkPicker', el);
+                      }}
                       {...chain.propsFor('results:linkPicker')}
                       hasTVPreferredFocus={shouldPreferResultsFocus('results:linkPicker', false)}
                       onFocus={() => {
