@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useRef,
   useMemo,
+  useReducer,
   forwardRef,
   useImperativeHandle,
 } from 'react';
@@ -759,6 +760,62 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
   const [manifestInput, setManifestInput] = useState('');
   const [addingManifest, setAddingManifest] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
+
+  // Catalogs modal focus + scroll plumbing: turning off ScrollView's own
+  // arrow-key scrolling (scrollEnabled=false) and wiring explicit vertical
+  // links prevents Android's ScrollView from stealing focus and looping back
+  // to the top when holding Down through long category lists.
+  const sourcesListRef = useRef<ScrollView | null>(null);
+  const sourcesListHRef = useRef(260);
+  const sourcesListScrollYRef = useRef(0);
+  const manifestLayoutRef = useRef<Record<string, { y: number; headerH: number }>>({});
+  const categoryLayoutRef = useRef<Record<string, { y: number; h: number }>>({});
+  const modalNodesRef = useRef<Record<string, any>>({});
+  const modalSeenTagsRef = useRef<Record<string, unknown>>({});
+  const [, bumpModalLinks] = useReducer((n: number) => n + 1, 0);
+
+  const registerModalNode = useCallback((key: string, node: any) => {
+    if (!node) {
+      modalNodesRef.current[key] = undefined;
+      return;
+    }
+    modalNodesRef.current[key] = node;
+    const tag: unknown = findNodeHandle(node) ?? node;
+    if (modalSeenTagsRef.current[key] !== tag) {
+      modalSeenTagsRef.current[key] = tag;
+      bumpModalLinks();
+    }
+  }, []);
+
+  const modalHandleOf = (key: string | undefined): number | undefined => {
+    if (!key) return undefined;
+    const node = modalNodesRef.current[key];
+    return node ? findNodeHandle(node) ?? undefined : undefined;
+  };
+
+  const scrollModalRowIntoView = useCallback((top: number, h: number) => {
+    const viewH = sourcesListHRef.current || 260;
+    const curY = sourcesListScrollYRef.current;
+    const margin = 16;
+    let nextY = curY;
+    if (top - margin < curY) {
+      nextY = Math.max(0, top - margin);
+    } else if (top + h + margin > curY + viewH) {
+      nextY = top + h + margin - viewH;
+    }
+    if (nextY !== curY) {
+      sourcesListScrollYRef.current = nextY;
+      sourcesListRef.current?.scrollTo({ x: 0, y: nextY, animated: false });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!manageVisible) {
+      sourcesListScrollYRef.current = 0;
+      modalNodesRef.current = {};
+      modalSeenTagsRef.current = {};
+    }
+  }, [manageVisible]);
 
   // Left-edge refs for the native nav rail's Left-key/entry-focus link
   const manageBtnRef = useRef<View | null>(null);
@@ -2372,6 +2429,56 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
         animationType="fade"
         onRequestClose={() => setManageVisible(false)}
       >
+        {manageVisible && (() => {
+          type ModalRow = { primaryKey: string; secondaryKey?: string };
+          const modalRows: ModalRow[] = [
+            { primaryKey: 'modal:add-input', secondaryKey: 'modal:add-btn' },
+          ];
+          manifests.forEach((m) => {
+            modalRows.push({
+              primaryKey: `modal:m:${m.url}:toggle`,
+              secondaryKey: `modal:m:${m.url}:remove`,
+            });
+            if (m.enabled !== false) {
+              catalogs
+                .filter((c) => c.manifestUrl === m.url)
+                .forEach((cat) => {
+                  modalRows.push({ primaryKey: `modal:c:${catalogKey(cat)}` });
+                });
+            }
+          });
+          modalRows.push({ primaryKey: 'modal:done' });
+
+          const linksByKey: Record<
+            string,
+            {
+              nextFocusUp?: number;
+              nextFocusDown?: number;
+              nextFocusLeft?: number;
+              nextFocusRight?: number;
+            }
+          > = {};
+          modalRows.forEach((row, idx) => {
+            const prevPrimary = idx > 0 ? modalRows[idx - 1].primaryKey : undefined;
+            const nextPrimary =
+              idx < modalRows.length - 1 ? modalRows[idx + 1].primaryKey : undefined;
+            linksByKey[row.primaryKey] = {
+              nextFocusUp: modalHandleOf(prevPrimary ?? row.primaryKey),
+              nextFocusDown: modalHandleOf(nextPrimary ?? row.primaryKey),
+              nextFocusLeft: modalHandleOf(row.primaryKey),
+              nextFocusRight: modalHandleOf(row.secondaryKey ?? row.primaryKey),
+            };
+            if (row.secondaryKey) {
+              linksByKey[row.secondaryKey] = {
+                nextFocusUp: modalHandleOf(prevPrimary ?? row.secondaryKey),
+                nextFocusDown: modalHandleOf(nextPrimary ?? row.secondaryKey),
+                nextFocusLeft: modalHandleOf(row.primaryKey),
+                nextFocusRight: modalHandleOf(row.secondaryKey),
+              };
+            }
+          });
+
+          return (
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <Text style={styles.modalTitle}>Catalogs</Text>
@@ -2381,6 +2488,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
 
             <View style={styles.addRow}>
               <TextInput
+                ref={(el) => registerModalNode('modal:add-input', el)}
                 value={manifestInput}
                 onChangeText={setManifestInput}
                 placeholder="https://.../manifest.json"
@@ -2390,8 +2498,11 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
                 style={styles.addInput}
                 onSubmitEditing={handleAddManifest}
                 returnKeyType="done"
+                {...(linksByKey['modal:add-input'] as any)}
               />
               <TVFocusablePressable
+                ref={(el) => registerModalNode('modal:add-btn', el)}
+                {...linksByKey['modal:add-btn']}
                 scaleFocused={1.04}
                 focusedBorderColor="#FFFFFF"
                 borderRadius={8}
@@ -2409,10 +2520,38 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
             </View>
             {addError && <Text style={styles.addErrorText}>{addError}</Text>}
 
-            <ScrollView style={styles.sourcesList}>
+            <ScrollView
+              ref={sourcesListRef}
+              style={styles.sourcesList}
+              scrollEnabled={false}
+              removeClippedSubviews={false}
+              showsVerticalScrollIndicator={false}
+              onLayout={(e) => {
+                sourcesListHRef.current = e.nativeEvent.layout.height || 260;
+              }}
+            >
               {manifests.map((m) => (
-                <View key={m.url} style={styles.sourceItem}>
-                  <View style={styles.sourceItemContent}>
+                <View
+                  key={m.url}
+                  style={styles.sourceItem}
+                  onLayout={(e) => {
+                    const prev = manifestLayoutRef.current[m.url];
+                    manifestLayoutRef.current[m.url] = {
+                      y: e.nativeEvent.layout.y,
+                      headerH: prev?.headerH ?? 48,
+                    };
+                  }}
+                >
+                  <View
+                    style={styles.sourceItemContent}
+                    onLayout={(e) => {
+                      const prev = manifestLayoutRef.current[m.url];
+                      manifestLayoutRef.current[m.url] = {
+                        y: prev?.y ?? 0,
+                        headerH: e.nativeEvent.layout.height || 48,
+                      };
+                    }}
+                  >
                     <MaterialCommunityIcons name="movie-open-outline" size={20} color="#8A5CF6" />
                     <View style={{ flex: 1, marginLeft: 10 }}>
                       <Text style={styles.sourceProviderName}>{m.name}</Text>
@@ -2421,6 +2560,12 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
                       </Text>
                     </View>
                     <TVFocusablePressable
+                      ref={(el) => registerModalNode(`modal:m:${m.url}:toggle`, el)}
+                      {...linksByKey[`modal:m:${m.url}:toggle`]}
+                      onFocus={() => {
+                        const l = manifestLayoutRef.current[m.url];
+                        if (l) scrollModalRowIntoView(l.y, l.headerH);
+                      }}
                       scaleFocused={1.06}
                       focusedBorderColor={m.enabled !== false ? '#8A5CF6' : '#9CA3AF'}
                       borderRadius={8}
@@ -2446,6 +2591,12 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
                       )}
                     </TVFocusablePressable>
                     <TVFocusablePressable
+                      ref={(el) => registerModalNode(`modal:m:${m.url}:remove`, el)}
+                      {...linksByKey[`modal:m:${m.url}:remove`]}
+                      onFocus={() => {
+                        const l = manifestLayoutRef.current[m.url];
+                        if (l) scrollModalRowIntoView(l.y, l.headerH);
+                      }}
                       scaleFocused={1.06}
                       focusedBorderColor="#EF4444"
                       borderRadius={8}
@@ -2460,9 +2611,19 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
                     catalogs
                       .filter((c) => c.manifestUrl === m.url)
                       .map((cat) => {
-                        const hidden = hiddenKeySet.has(catalogKey(cat));
+                        const cKey = catalogKey(cat);
+                        const hidden = hiddenKeySet.has(cKey);
                         return (
-                          <View key={catalogKey(cat)} style={styles.categoryRow}>
+                          <View
+                            key={cKey}
+                            style={styles.categoryRow}
+                            onLayout={(e) => {
+                              categoryLayoutRef.current[cKey] = {
+                                y: e.nativeEvent.layout.y,
+                                h: e.nativeEvent.layout.height || 38,
+                              };
+                            }}
+                          >
                             <Text
                               numberOfLines={1}
                               style={[styles.categoryName, hidden && styles.categoryNameHidden]}
@@ -2470,6 +2631,13 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
                               {catalogDisplayName(cat)}
                             </Text>
                             <TVFocusablePressable
+                              ref={(el) => registerModalNode(`modal:c:${cKey}`, el)}
+                              {...linksByKey[`modal:c:${cKey}`]}
+                              onFocus={() => {
+                                const mY = manifestLayoutRef.current[m.url]?.y ?? 0;
+                                const catL = categoryLayoutRef.current[cKey];
+                                if (catL) scrollModalRowIntoView(mY + catL.y, catL.h);
+                              }}
                               scaleFocused={1.06}
                               focusedBorderColor={hidden ? '#9CA3AF' : '#8A5CF6'}
                               borderRadius={8}
@@ -2497,6 +2665,8 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
             </ScrollView>
 
             <TVFocusablePressable
+              ref={(el) => registerModalNode('modal:done', el)}
+              {...linksByKey['modal:done']}
               scaleFocused={1.04}
               focusedBorderColor="#8A5CF6"
               borderRadius={8}
@@ -2507,6 +2677,8 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
             </TVFocusablePressable>
           </View>
         </View>
+          );
+        })()}
       </Modal>
     </View>
   );
