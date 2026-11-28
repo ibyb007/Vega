@@ -5,7 +5,6 @@ import React, {
   useCallback,
   useRef,
   useMemo,
-  useReducer,
   forwardRef,
   useImperativeHandle,
 } from 'react';
@@ -17,7 +16,6 @@ import {
   Pressable,
   Image,
   ActivityIndicator,
-  Modal,
   TextInput,
   Dimensions,
   DeviceEventEmitter,
@@ -761,37 +759,97 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
   const [addingManifest, setAddingManifest] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
 
-  // Catalogs modal focus + scroll plumbing: turning off ScrollView's own
-  // arrow-key scrolling (scrollEnabled=false) and wiring explicit vertical
-  // links prevents Android's ScrollView from stealing focus and looping back
-  // to the top when holding Down through long category lists.
+  // Catalogs overlay: single-host JS cursor + collapsible provider categories.
+  // Keeping native focus on one Pressable inside an in-window overlay (not a
+  // separate Modal Window) ensures DeviceEventEmitter('onKeyDown') receives
+  // every D-pad repeat and never loops on held Down/Up keys.
+  const [collapsedManifests, setCollapsedManifests] = useState<Record<string, boolean>>({});
+  const toggleCollapseManifest = useCallback((url: string) => {
+    setCollapsedManifests((prev) => ({ ...prev, [url]: !prev[url] }));
+  }, []);
+
   const sourcesListRef = useRef<ScrollView | null>(null);
   const sourcesListHRef = useRef(260);
   const sourcesListScrollYRef = useRef(0);
   const manifestLayoutRef = useRef<Record<string, { y: number; headerH: number }>>({});
   const categoryLayoutRef = useRef<Record<string, { y: number; h: number }>>({});
-  const modalNodesRef = useRef<Record<string, any>>({});
-  const modalSeenTagsRef = useRef<Record<string, unknown>>({});
-  const [, bumpModalLinks] = useReducer((n: number) => n + 1, 0);
 
-  const registerModalNode = useCallback((key: string, node: any) => {
-    if (!node) {
-      modalNodesRef.current[key] = undefined;
-      return;
-    }
-    modalNodesRef.current[key] = node;
-    const tag: unknown = findNodeHandle(node) ?? node;
-    if (modalSeenTagsRef.current[key] !== tag) {
-      modalSeenTagsRef.current[key] = tag;
-      bumpModalLinks();
-    }
-  }, []);
+  type ModalProviderCol = 'header' | 'toggle' | 'remove';
+  type ModalCursorRow =
+    | {
+        kind: 'provider';
+        key: string;
+        manifest: StremioManifestEntry;
+        expandable: boolean;
+        catCount: number;
+        collapsed: boolean;
+      }
+    | {
+        kind: 'category';
+        key: string;
+        manifestUrl: string;
+        cat: DiscoverCatalog;
+      };
 
-  const modalHandleOf = (key: string | undefined): number | undefined => {
-    if (!key) return undefined;
-    const node = modalNodesRef.current[key];
-    return node ? findNodeHandle(node) ?? undefined : undefined;
-  };
+  const modalRows: ModalCursorRow[] = useMemo(() => {
+    const list: ModalCursorRow[] = [];
+    manifests.forEach((m) => {
+      const providerCats =
+        m.enabled !== false ? catalogs.filter((c) => c.manifestUrl === m.url) : [];
+      const expandable = providerCats.length > 0;
+      const collapsed = Boolean(collapsedManifests[m.url]);
+      list.push({
+        kind: 'provider',
+        key: `m:${m.url}`,
+        manifest: m,
+        expandable,
+        catCount: providerCats.length,
+        collapsed,
+      });
+      if (m.enabled !== false && !collapsed) {
+        providerCats.forEach((cat) => {
+          list.push({
+            kind: 'category',
+            key: `c:${catalogKey(cat)}`,
+            manifestUrl: m.url,
+            cat,
+          });
+        });
+      }
+    });
+    return list;
+  }, [manifests, catalogs, collapsedManifests]);
+  const modalRowsRef = useRef(modalRows);
+  modalRowsRef.current = modalRows;
+
+  const [modalCursorIdx, setModalCursorIdx] = useState(0);
+  const modalCursorIdxRef = useRef(0);
+  const [modalProviderCol, setModalProviderCol] = useState<ModalProviderCol>('header');
+  const modalProviderColRef = useRef<ModalProviderCol>('header');
+  const [modalListFocused, setModalListFocused] = useState(false);
+  const modalListFocusedRef = useRef(false);
+
+  const addInputNodeRef = useRef<View | null>(null);
+  const addBtnNodeRef = useRef<View | null>(null);
+  const modalListHostNodeRef = useRef<View | null>(null);
+  const doneBtnNodeRef = useRef<View | null>(null);
+  const [modalHandles, setModalHandles] = useState<{
+    input?: number;
+    add?: number;
+    list?: number;
+    done?: number;
+  }>({});
+  const bindModalHandle = useCallback(
+    (slot: 'input' | 'add' | 'list' | 'done') => (node: any) => {
+      if (slot === 'input') addInputNodeRef.current = node;
+      else if (slot === 'add') addBtnNodeRef.current = node;
+      else if (slot === 'list') modalListHostNodeRef.current = node;
+      else doneBtnNodeRef.current = node;
+      const h = node ? findNodeHandle(node) ?? undefined : undefined;
+      setModalHandles((prev) => (prev[slot] === h ? prev : { ...prev, [slot]: h }));
+    },
+    [],
+  );
 
   const scrollModalRowIntoView = useCallback((top: number, h: number) => {
     const viewH = sourcesListHRef.current || 260;
@@ -809,13 +867,163 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
     }
   }, []);
 
+  const scrollModalIndexIntoView = useCallback(
+    (idx: number) => {
+      const row = modalRowsRef.current[idx];
+      if (!row) return;
+      if (row.kind === 'provider') {
+        const l = manifestLayoutRef.current[row.manifest.url];
+        if (l) scrollModalRowIntoView(l.y, l.headerH);
+      } else {
+        const mY = manifestLayoutRef.current[row.manifestUrl]?.y ?? 0;
+        const catL = categoryLayoutRef.current[catalogKey(row.cat)];
+        if (catL) scrollModalRowIntoView(mY + catL.y, catL.h);
+      }
+    },
+    [scrollModalRowIntoView],
+  );
+
+  const moveModalCursor = useCallback(
+    (dRow: number, dCol: number) => {
+      const list = modalRowsRef.current;
+      if (list.length === 0) return;
+      const curIdx = Math.max(0, Math.min(list.length - 1, modalCursorIdxRef.current));
+      if (dRow !== 0) {
+        const nextIdx = Math.max(0, Math.min(list.length - 1, curIdx + dRow));
+        if (nextIdx === curIdx) return;
+        modalCursorIdxRef.current = nextIdx;
+        setModalCursorIdx(nextIdx);
+        const nextRow = list[nextIdx];
+        if (nextRow?.kind === 'provider') {
+          const nextCol: ModalProviderCol = nextRow.expandable ? 'header' : 'toggle';
+          modalProviderColRef.current = nextCol;
+          setModalProviderCol(nextCol);
+        }
+        scrollModalIndexIntoView(nextIdx);
+        return;
+      }
+      if (dCol !== 0) {
+        const row = list[curIdx];
+        if (row?.kind !== 'provider') return;
+        const cols: ModalProviderCol[] = row.expandable
+          ? ['header', 'toggle', 'remove']
+          : ['toggle', 'remove'];
+        const curColIdx = Math.max(0, cols.indexOf(modalProviderColRef.current));
+        const nextColIdx = Math.max(0, Math.min(cols.length - 1, curColIdx + dCol));
+        const nextCol = cols[nextColIdx];
+        if (nextCol === modalProviderColRef.current) return;
+        modalProviderColRef.current = nextCol;
+        setModalProviderCol(nextCol);
+      }
+    },
+    [scrollModalIndexIntoView],
+  );
+
+  useEffect(() => {
+    const KEYCODE_DPAD_UP = 19;
+    const KEYCODE_DPAD_DOWN = 20;
+    const KEYCODE_DPAD_LEFT = 21;
+    const KEYCODE_DPAD_RIGHT = 22;
+    const sub = DeviceEventEmitter.addListener('onKeyDown', (e: { keyCode?: number }) => {
+      if (!manageVisibleRef.current || !modalListFocusedRef.current) return;
+      switch (e?.keyCode) {
+        case KEYCODE_DPAD_DOWN:
+          moveModalCursor(1, 0);
+          break;
+        case KEYCODE_DPAD_UP:
+          moveModalCursor(-1, 0);
+          break;
+        case KEYCODE_DPAD_LEFT:
+          moveModalCursor(0, -1);
+          break;
+        case KEYCODE_DPAD_RIGHT:
+          moveModalCursor(0, 1);
+          break;
+      }
+    });
+    return () => sub.remove();
+  }, [moveModalCursor]);
+
   useEffect(() => {
     if (!manageVisible) {
       sourcesListScrollYRef.current = 0;
-      modalNodesRef.current = {};
-      modalSeenTagsRef.current = {};
+      modalCursorIdxRef.current = 0;
+      setModalCursorIdx(0);
+      modalListFocusedRef.current = false;
+      setModalListFocused(false);
+      setModalHandles({});
+      return;
     }
+    const first = modalRowsRef.current[0];
+    const initCol: ModalProviderCol =
+      first?.kind === 'provider' && !first.expandable ? 'toggle' : 'header';
+    modalProviderColRef.current = initCol;
+    setModalProviderCol(initCol);
   }, [manageVisible]);
+
+  useEffect(() => {
+    if (!manageVisible) return;
+    const clamped =
+      modalRows.length > 0 ? Math.max(0, Math.min(modalRows.length - 1, modalCursorIdxRef.current)) : 0;
+    if (clamped !== modalCursorIdxRef.current) {
+      modalCursorIdxRef.current = clamped;
+      setModalCursorIdx(clamped);
+    }
+    const row = modalRows[clamped];
+    if (row?.kind === 'provider' && !row.expandable && modalProviderColRef.current === 'header') {
+      modalProviderColRef.current = 'toggle';
+      setModalProviderCol('toggle');
+    }
+  }, [manageVisible, modalRows]);
+
+  useEffect(() => {
+    if (!manageVisible) return;
+    const { input, add, list, done } = modalHandles;
+    const downFromTop = modalRows.length > 0 ? list ?? done : done;
+    if (input != null) {
+      (addInputNodeRef.current as any)?.setNativeProps?.({
+        nextFocusUp: input,
+        nextFocusLeft: input,
+        nextFocusRight: add ?? input,
+        nextFocusDown: downFromTop ?? input,
+      });
+    }
+    if (add != null) {
+      (addBtnNodeRef.current as any)?.setNativeProps?.({
+        nextFocusUp: add,
+        nextFocusRight: add,
+        nextFocusLeft: input ?? add,
+        nextFocusDown: downFromTop ?? add,
+      });
+    }
+    if (list != null) {
+      (modalListHostNodeRef.current as any)?.setNativeProps?.({
+        nextFocusLeft: list,
+        nextFocusRight: list,
+        nextFocusUp: modalCursorIdx > 0 ? list : input ?? list,
+        nextFocusDown: modalCursorIdx < modalRows.length - 1 ? list : done ?? list,
+      });
+    }
+    if (done != null) {
+      (doneBtnNodeRef.current as any)?.setNativeProps?.({
+        nextFocusLeft: done,
+        nextFocusRight: done,
+        nextFocusDown: done,
+        nextFocusUp: modalRows.length > 0 ? list ?? input ?? done : input ?? done,
+      });
+    }
+  }, [manageVisible, modalHandles, modalCursorIdx, modalRows.length]);
+
+  const prevManageVisibleRef = useRef(false);
+  useEffect(() => {
+    const wasVisible = prevManageVisibleRef.current;
+    prevManageVisibleRef.current = manageVisible;
+    if (wasVisible && !manageVisible && screenModeRef.current === 'browse') {
+      lastFocusedDiscoverBrowseKey = 'manage-btn';
+      const t = setTimeout(() => requestRefocus(), 40);
+      return () => clearTimeout(t);
+    }
+  }, [manageVisible, requestRefocus]);
 
   // Left-edge refs for the native nav rail's Left-key/entry-focus link
   const manageBtnRef = useRef<View | null>(null);
@@ -2423,62 +2631,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
         </TVFocusablePressable>
       </View>
 
-      <Modal
-        visible={manageVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setManageVisible(false)}
-      >
-        {manageVisible && (() => {
-          type ModalRow = { primaryKey: string; secondaryKey?: string };
-          const modalRows: ModalRow[] = [
-            { primaryKey: 'modal:add-input', secondaryKey: 'modal:add-btn' },
-          ];
-          manifests.forEach((m) => {
-            modalRows.push({
-              primaryKey: `modal:m:${m.url}:toggle`,
-              secondaryKey: `modal:m:${m.url}:remove`,
-            });
-            if (m.enabled !== false) {
-              catalogs
-                .filter((c) => c.manifestUrl === m.url)
-                .forEach((cat) => {
-                  modalRows.push({ primaryKey: `modal:c:${catalogKey(cat)}` });
-                });
-            }
-          });
-          modalRows.push({ primaryKey: 'modal:done' });
-
-          const linksByKey: Record<
-            string,
-            {
-              nextFocusUp?: number;
-              nextFocusDown?: number;
-              nextFocusLeft?: number;
-              nextFocusRight?: number;
-            }
-          > = {};
-          modalRows.forEach((row, idx) => {
-            const prevPrimary = idx > 0 ? modalRows[idx - 1].primaryKey : undefined;
-            const nextPrimary =
-              idx < modalRows.length - 1 ? modalRows[idx + 1].primaryKey : undefined;
-            linksByKey[row.primaryKey] = {
-              nextFocusUp: modalHandleOf(prevPrimary ?? row.primaryKey),
-              nextFocusDown: modalHandleOf(nextPrimary ?? row.primaryKey),
-              nextFocusLeft: modalHandleOf(row.primaryKey),
-              nextFocusRight: modalHandleOf(row.secondaryKey ?? row.primaryKey),
-            };
-            if (row.secondaryKey) {
-              linksByKey[row.secondaryKey] = {
-                nextFocusUp: modalHandleOf(prevPrimary ?? row.secondaryKey),
-                nextFocusDown: modalHandleOf(nextPrimary ?? row.secondaryKey),
-                nextFocusLeft: modalHandleOf(row.primaryKey),
-                nextFocusRight: modalHandleOf(row.secondaryKey),
-              };
-            }
-          });
-
-          return (
+      {manageVisible && (
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <Text style={styles.modalTitle}>Catalogs</Text>
@@ -2488,7 +2641,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
 
             <View style={styles.addRow}>
               <TextInput
-                ref={(el) => registerModalNode('modal:add-input', el)}
+                ref={bindModalHandle('input')}
                 value={manifestInput}
                 onChangeText={setManifestInput}
                 placeholder="https://.../manifest.json"
@@ -2498,11 +2651,22 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
                 style={styles.addInput}
                 onSubmitEditing={handleAddManifest}
                 returnKeyType="done"
-                {...(linksByKey['modal:add-input'] as any)}
+                {...({
+                  nextFocusUp: modalHandles.input,
+                  nextFocusLeft: modalHandles.input,
+                  nextFocusRight: modalHandles.add ?? modalHandles.input,
+                  nextFocusDown:
+                    modalRows.length > 0 ? modalHandles.list ?? modalHandles.done : modalHandles.done,
+                } as any)}
               />
               <TVFocusablePressable
-                ref={(el) => registerModalNode('modal:add-btn', el)}
-                {...linksByKey['modal:add-btn']}
+                ref={bindModalHandle('add')}
+                nextFocusUp={modalHandles.add}
+                nextFocusRight={modalHandles.add}
+                nextFocusLeft={modalHandles.input ?? modalHandles.add}
+                nextFocusDown={
+                  modalRows.length > 0 ? modalHandles.list ?? modalHandles.done : modalHandles.done
+                }
                 scaleFocused={1.04}
                 focusedBorderColor="#FFFFFF"
                 borderRadius={8}
@@ -2520,131 +2684,191 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
             </View>
             {addError && <Text style={styles.addErrorText}>{addError}</Text>}
 
-            <ScrollView
-              ref={sourcesListRef}
-              style={styles.sourcesList}
-              scrollEnabled={false}
-              removeClippedSubviews={false}
-              showsVerticalScrollIndicator={false}
-              onLayout={(e) => {
-                sourcesListHRef.current = e.nativeEvent.layout.height || 260;
+            <Pressable
+              ref={bindModalHandle('list')}
+              focusable={modalRows.length > 0}
+              hasTVPreferredFocus={modalRows.length > 0}
+              onFocus={() => {
+                modalListFocusedRef.current = true;
+                setModalListFocused(true);
+                scrollModalIndexIntoView(modalCursorIdxRef.current);
               }}
+              onBlur={() => {
+                modalListFocusedRef.current = false;
+                setModalListFocused(false);
+              }}
+              onPress={() => {
+                const row = modalRowsRef.current[modalCursorIdxRef.current];
+                if (!row) return;
+                if (row.kind === 'provider') {
+                  if (modalProviderColRef.current === 'header' && row.expandable) {
+                    toggleCollapseManifest(row.manifest.url);
+                  } else if (modalProviderColRef.current === 'remove') {
+                    handleRemoveManifest(row.manifest.url);
+                  } else {
+                    handleToggleManifest(row.manifest.url, row.manifest.enabled === false);
+                  }
+                } else {
+                  handleToggleCategory(row.cat);
+                }
+              }}
+              {...({
+                nextFocusLeft: modalHandles.list,
+                nextFocusRight: modalHandles.list,
+                nextFocusUp: modalCursorIdx > 0 ? modalHandles.list : modalHandles.input ?? modalHandles.list,
+                nextFocusDown:
+                  modalCursorIdx < modalRows.length - 1
+                    ? modalHandles.list
+                    : modalHandles.done ?? modalHandles.list,
+              } as any)}
+              style={styles.sourcesListHost}
             >
-              {manifests.map((m) => (
-                <View
-                  key={m.url}
-                  style={styles.sourceItem}
-                  onLayout={(e) => {
-                    const prev = manifestLayoutRef.current[m.url];
-                    manifestLayoutRef.current[m.url] = {
-                      y: e.nativeEvent.layout.y,
-                      headerH: prev?.headerH ?? 48,
-                    };
-                  }}
-                >
-                  <View
-                    style={styles.sourceItemContent}
-                    onLayout={(e) => {
-                      const prev = manifestLayoutRef.current[m.url];
-                      manifestLayoutRef.current[m.url] = {
-                        y: prev?.y ?? 0,
-                        headerH: e.nativeEvent.layout.height || 48,
-                      };
-                    }}
-                  >
-                    <MaterialCommunityIcons name="movie-open-outline" size={20} color="#8A5CF6" />
-                    <View style={{ flex: 1, marginLeft: 10 }}>
-                      <Text style={styles.sourceProviderName}>{m.name}</Text>
-                      <Text numberOfLines={1} style={styles.sourceItemTitle}>
-                        {m.url}
-                      </Text>
-                    </View>
-                    <TVFocusablePressable
-                      ref={(el) => registerModalNode(`modal:m:${m.url}:toggle`, el)}
-                      {...linksByKey[`modal:m:${m.url}:toggle`]}
-                      onFocus={() => {
-                        const l = manifestLayoutRef.current[m.url];
-                        if (l) scrollModalRowIntoView(l.y, l.headerH);
-                      }}
-                      scaleFocused={1.06}
-                      focusedBorderColor={m.enabled !== false ? '#8A5CF6' : '#9CA3AF'}
-                      borderRadius={8}
-                      onPress={() => handleToggleManifest(m.url, m.enabled === false)}
-                      style={styles.toggleBtn}
-                    >
-                      {() => (
-                        <View style={styles.toggleInner}>
-                          <MaterialCommunityIcons
-                            name={m.enabled !== false ? 'toggle-switch' : 'toggle-switch-off-outline'}
-                            size={30}
-                            color={m.enabled !== false ? '#8A5CF6' : '#6B7280'}
-                          />
-                          <Text
-                            style={[
-                              styles.toggleText,
-                              m.enabled !== false && styles.toggleTextOn,
-                            ]}
-                          >
-                            {m.enabled !== false ? 'ON' : 'OFF'}
-                          </Text>
-                        </View>
-                      )}
-                    </TVFocusablePressable>
-                    <TVFocusablePressable
-                      ref={(el) => registerModalNode(`modal:m:${m.url}:remove`, el)}
-                      {...linksByKey[`modal:m:${m.url}:remove`]}
-                      onFocus={() => {
-                        const l = manifestLayoutRef.current[m.url];
-                        if (l) scrollModalRowIntoView(l.y, l.headerH);
-                      }}
-                      scaleFocused={1.06}
-                      focusedBorderColor="#EF4444"
-                      borderRadius={8}
-                      onPress={() => handleRemoveManifest(m.url)}
-                      style={styles.removeBtn}
-                    >
-                      {() => <MaterialCommunityIcons name="trash-can-outline" size={18} color="#EF4444" />}
-                    </TVFocusablePressable>
-                  </View>
+              <ScrollView
+                ref={sourcesListRef}
+                style={styles.sourcesList}
+                scrollEnabled={false}
+                scrollsChildToFocus={false}
+                removeClippedSubviews={false}
+                showsVerticalScrollIndicator={false}
+                onLayout={(e) => {
+                  sourcesListHRef.current = e.nativeEvent.layout.height || 260;
+                }}
+              >
+                {manifests.map((m) => {
+                  const providerCats =
+                    m.enabled !== false ? catalogs.filter((c) => c.manifestUrl === m.url) : [];
+                  const expandable = providerCats.length > 0;
+                  const collapsed = Boolean(collapsedManifests[m.url]);
+                  const activeRow = modalListFocused ? modalRows[modalCursorIdx] : undefined;
+                  const isThisProvider =
+                    activeRow?.kind === 'provider' && activeRow.manifest.url === m.url;
+                  const headerFocused = isThisProvider && modalProviderCol === 'header';
+                  const toggleFocused = isThisProvider && modalProviderCol === 'toggle';
+                  const removeFocused = isThisProvider && modalProviderCol === 'remove';
 
-                  {m.enabled !== false &&
-                    catalogs
-                      .filter((c) => c.manifestUrl === m.url)
-                      .map((cat) => {
-                        const cKey = catalogKey(cat);
-                        const hidden = hiddenKeySet.has(cKey);
-                        return (
-                          <View
-                            key={cKey}
-                            style={styles.categoryRow}
-                            onLayout={(e) => {
-                              categoryLayoutRef.current[cKey] = {
-                                y: e.nativeEvent.layout.y,
-                                h: e.nativeEvent.layout.height || 38,
-                              };
-                            }}
-                          >
-                            <Text
-                              numberOfLines={1}
-                              style={[styles.categoryName, hidden && styles.categoryNameHidden]}
-                            >
-                              {catalogDisplayName(cat)}
+                  return (
+                    <View
+                      key={m.url}
+                      style={styles.sourceItem}
+                      onLayout={(e) => {
+                        const prev = manifestLayoutRef.current[m.url];
+                        manifestLayoutRef.current[m.url] = {
+                          y: e.nativeEvent.layout.y,
+                          headerH: prev?.headerH ?? 48,
+                        };
+                      }}
+                    >
+                      <View
+                        style={styles.sourceItemContent}
+                        onLayout={(e) => {
+                          const prev = manifestLayoutRef.current[m.url];
+                          manifestLayoutRef.current[m.url] = {
+                            y: prev?.y ?? 0,
+                            headerH: e.nativeEvent.layout.height || 48,
+                          };
+                        }}
+                      >
+                        <View
+                          style={[
+                            styles.providerHeaderBtn,
+                            headerFocused && styles.providerHeaderBtnFocused,
+                          ]}
+                        >
+                          <MaterialCommunityIcons name="movie-open-outline" size={20} color="#8A5CF6" />
+                          <View style={{ flex: 1, marginLeft: 10 }}>
+                            <View style={styles.providerNameRow}>
+                              <Text numberOfLines={1} style={styles.sourceProviderName}>
+                                {m.name}
+                              </Text>
+                              {expandable && (
+                                <View style={styles.providerChevronWrap}>
+                                  {collapsed && (
+                                    <Text style={styles.providerCatCount}>
+                                      {providerCats.length}
+                                    </Text>
+                                  )}
+                                  <MaterialCommunityIcons
+                                    name={collapsed ? 'chevron-right' : 'chevron-down'}
+                                    size={18}
+                                    color={headerFocused ? '#FFFFFF' : '#9CA3AF'}
+                                  />
+                                </View>
+                              )}
+                            </View>
+                            <Text numberOfLines={1} style={styles.sourceItemTitle}>
+                              {m.url}
                             </Text>
-                            <TVFocusablePressable
-                              ref={(el) => registerModalNode(`modal:c:${cKey}`, el)}
-                              {...linksByKey[`modal:c:${cKey}`]}
-                              onFocus={() => {
-                                const mY = manifestLayoutRef.current[m.url]?.y ?? 0;
-                                const catL = categoryLayoutRef.current[cKey];
-                                if (catL) scrollModalRowIntoView(mY + catL.y, catL.h);
-                              }}
-                              scaleFocused={1.06}
-                              focusedBorderColor={hidden ? '#9CA3AF' : '#8A5CF6'}
-                              borderRadius={8}
-                              onPress={() => handleToggleCategory(cat)}
-                              style={styles.toggleBtn}
+                          </View>
+                        </View>
+
+                        <View
+                          style={[
+                            styles.toggleBtn,
+                            toggleFocused &&
+                              (m.enabled !== false
+                                ? styles.toggleBtnFocusedOn
+                                : styles.toggleBtnFocusedOff),
+                          ]}
+                        >
+                          <View style={styles.toggleInner}>
+                            <MaterialCommunityIcons
+                              name={m.enabled !== false ? 'toggle-switch' : 'toggle-switch-off-outline'}
+                              size={30}
+                              color={m.enabled !== false ? '#8A5CF6' : '#6B7280'}
+                            />
+                            <Text
+                              style={[
+                                styles.toggleText,
+                                m.enabled !== false && styles.toggleTextOn,
+                              ]}
                             >
-                              {() => (
+                              {m.enabled !== false ? 'ON' : 'OFF'}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <View style={[styles.removeBtn, removeFocused && styles.removeBtnFocused]}>
+                          <MaterialCommunityIcons name="trash-can-outline" size={18} color="#EF4444" />
+                        </View>
+                      </View>
+
+                      {m.enabled !== false &&
+                        !collapsed &&
+                        providerCats.map((cat) => {
+                          const cKey = catalogKey(cat);
+                          const hidden = hiddenKeySet.has(cKey);
+                          const catFocused =
+                            activeRow?.kind === 'category' && catalogKey(activeRow.cat) === cKey;
+                          return (
+                            <View
+                              key={cKey}
+                              style={styles.categoryRow}
+                              onLayout={(e) => {
+                                categoryLayoutRef.current[cKey] = {
+                                  y: e.nativeEvent.layout.y,
+                                  h: e.nativeEvent.layout.height || 38,
+                                };
+                              }}
+                            >
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  styles.categoryName,
+                                  hidden && styles.categoryNameHidden,
+                                  catFocused && styles.categoryNameFocused,
+                                ]}
+                              >
+                                {catalogDisplayName(cat)}
+                              </Text>
+                              <View
+                                style={[
+                                  styles.toggleBtn,
+                                  catFocused &&
+                                    (hidden
+                                      ? styles.toggleBtnFocusedOff
+                                      : styles.toggleBtnFocusedOn),
+                                ]}
+                              >
                                 <View style={styles.toggleInner}>
                                   <MaterialCommunityIcons
                                     name={hidden ? 'eye-off-outline' : 'eye-outline'}
@@ -2655,18 +2879,27 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
                                     {hidden ? 'HIDDEN' : 'SHOWN'}
                                   </Text>
                                 </View>
-                              )}
-                            </TVFocusablePressable>
-                          </View>
-                        );
-                      })}
-                </View>
-              ))}
-            </ScrollView>
+                              </View>
+                            </View>
+                          );
+                        })}
+                    </View>
+                  );
+                })}
+              </ScrollView>
+            </Pressable>
 
             <TVFocusablePressable
-              ref={(el) => registerModalNode('modal:done', el)}
-              {...linksByKey['modal:done']}
+              ref={bindModalHandle('done')}
+              hasTVPreferredFocus={modalRows.length === 0}
+              nextFocusLeft={modalHandles.done}
+              nextFocusRight={modalHandles.done}
+              nextFocusDown={modalHandles.done}
+              nextFocusUp={
+                modalRows.length > 0
+                  ? modalHandles.list ?? modalHandles.input ?? modalHandles.done
+                  : modalHandles.input ?? modalHandles.done
+              }
               scaleFocused={1.04}
               focusedBorderColor="#8A5CF6"
               borderRadius={8}
@@ -2677,9 +2910,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
             </TVFocusablePressable>
           </View>
         </View>
-          );
-        })()}
-      </Modal>
+      )}
     </View>
   );
 };
@@ -2738,6 +2969,9 @@ export const styles = StyleSheet.create({
   categoryNameHidden: {
     color: '#6B7280',
   },
+  categoryNameFocused: {
+    color: '#FFFFFF',
+  },
   catalogsScroll: {
     gap: 10,
     paddingRight: CONTAINER_PADDING_RIGHT,
@@ -2747,6 +2981,19 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     marginRight: 8,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
+  toggleBtnFocusedOn: {
+    borderColor: '#8A5CF6',
+    backgroundColor: 'rgba(138, 92, 246, 0.16)',
+    transform: [{ scale: 1.06 }],
+  },
+  toggleBtnFocusedOff: {
+    borderColor: '#9CA3AF',
+    backgroundColor: 'rgba(156, 163, 175, 0.16)',
+    transform: [{ scale: 1.06 }],
   },
   toggleInner: {flexDirection: 'row', alignItems: 'center', gap: 4},
   toggleText: {color: '#6B7280', fontSize: 12, fontWeight: '800', minWidth: 24},
@@ -3405,7 +3652,9 @@ export const styles = StyleSheet.create({
     fontWeight: '800',
   },
   modalOverlay: {
-    flex: 1,
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 100,
+    elevation: 24,
     backgroundColor: 'rgba(0, 0, 0, 0.85)',
     justifyContent: 'center',
     alignItems: 'center',
@@ -3465,10 +3714,44 @@ export const styles = StyleSheet.create({
     fontSize: 12,
     marginBottom: 12,
   },
-  sourcesList: {
+  sourcesListHost: {
     maxHeight: 260,
     marginTop: 8,
     marginBottom: 16,
+  },
+  sourcesList: {
+    maxHeight: 260,
+  },
+  providerHeaderBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    marginRight: 6,
+  },
+  providerHeaderBtnFocused: {
+    borderColor: '#8A5CF6',
+    backgroundColor: 'rgba(138, 92, 246, 0.18)',
+  },
+  providerNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  providerChevronWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  providerCatCount: {
+    color: '#9CA3AF',
+    fontSize: 11,
+    fontWeight: '700',
   },
   hiddenSectionHeader: {
     color: '#6B7280',
@@ -3502,6 +3785,14 @@ export const styles = StyleSheet.create({
   },
   removeBtn: {
     padding: 8,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
+  removeBtnFocused: {
+    borderColor: '#EF4444',
+    backgroundColor: 'rgba(239, 68, 68, 0.16)',
+    transform: [{ scale: 1.06 }],
   },
   cancelBtn: {
     backgroundColor: 'rgba(255, 255, 255, 0.1)',
