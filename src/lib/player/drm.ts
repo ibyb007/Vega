@@ -1,13 +1,13 @@
 import type {StreamDrm} from '../providers/types';
 
 /**
- * Provider DRM config -> react-native-video `source.drm`.
+ * Provider DRM config -> native Media3 `source.drm`.
  *
  * ClearKey is delivered to ExoPlayer as a `data:` license URI that holds the
- * JSON license response ({"keys":[{kty,k,kid}]}). The react-native-video patch
- * (patches/react-native-video+6.19.2.patch) answers those requests locally
- * through LocalMediaDrmCallback instead of doing a network round trip, so
- * static ClearKey channels (e.g. LiveTG TV) work without a license server.
+ * JSON license response ({"keys":[{kty,k,kid}]}). VegaPlayerView.kt answers
+ * those requests locally through LocalMediaDrmCallback instead of doing a
+ * network round trip, so static ClearKey channels (e.g. LiveTG TV) work
+ * without a license server.
  */
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -81,7 +81,7 @@ export interface VideoDrm {
   base64Certificate?: boolean;
 }
 
-/** Returns the react-native-video drm prop, or undefined when unsupported. */
+/** Returns the VegaPlayer drm prop, or undefined when unsupported. */
 export const toVideoDrm = (drm?: StreamDrm | null): VideoDrm | undefined => {
   if (!drm || !drm.type) {
     return undefined;

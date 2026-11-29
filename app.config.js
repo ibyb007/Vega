@@ -28,26 +28,9 @@ module.exports = () => {
     './plugins/with-apk-size.js',
     './plugins/with-android-signing.js',
     './plugins/with-android-okhttp.js',
-    './plugins/with-clearkey-drm.js',
     './plugins/with-app-update.js',
-    [
-      'react-native-video',
-      {
-        enableNotificationControls: false,
-        enableAndroidPictureInPicture: false,
-        androidExtensions: {
-          useExoplayerRtsp: true,
-          useExoplayerSmoothStreaming: true,
-          useExoplayerHls: true,
-          useExoplayerDash: true,
-        },
-      },
-    ],
-    // with-android-video-nocompress.js removed: it only existed to make a
-    // *bundled local* splash.mp4 play from a release APK. Back on a fully
-    // static native splash now (see assets/bootsplash), so there's no
-    // local video asset left that needs it. react-native-video itself
-    // stays configured above -- still used for actual playback elsewhere.
+    // Playback now uses native Media3 (VegaPlayerView.kt) directly, so
+    // react-native-video and with-clearkey-drm.js are no longer needed.
     'react-native-edge-to-edge',
     './plugins/with-dynamic-launcher-splash.js',
     [

@@ -35,7 +35,7 @@ export const launchVideo = async (
   headers?: Record<string, string>
 ) => {
   if (player === 'exoplayer') {
-    return false; // Tells the view to render the internal react-native-video player
+    return false; // Tells the view to render the internal VegaPlayer (Media3) player
   }
 
   if (Platform.OS !== 'android') {

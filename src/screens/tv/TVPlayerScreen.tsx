@@ -14,12 +14,11 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import Video, {
-  VideoRef,
+  VegaPlayerRef as VideoRef,
   SelectedTrackType,
   SelectedVideoTrackType,
   ResizeMode,
-  BufferingStrategyType,
-} from 'react-native-video';
+} from '../../lib/native/VegaPlayer';
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import Svg, { Path } from 'react-native-svg';
@@ -961,7 +960,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeMediaUrl, qualities, servers]);
 
-  // Provider DRM (ClearKey / Widevine) -> react-native-video's `source.drm`.
+  // Provider DRM (ClearKey / Widevine) -> native Media3 `source.drm`.
   const videoDrm = useMemo(() => toVideoDrm(activeDrm), [activeDrm]);
 
   const videoSource = useMemo(
@@ -1854,7 +1853,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
         paused={paused}
         playInBackground
         bufferConfig={bufferConfig}
-        bufferingStrategy={BufferingStrategyType.DEPENDING_ON_MEMORY}
         selectedAudioTrack={selectedAudio}
         selectedTextTrack={selectedSub}
         selectedVideoTrack={selectedVideoTrack}

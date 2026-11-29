@@ -91,6 +91,7 @@ function withCustomNativeModules(config) {
       'VideoThumbnailPackage()',
       'PlaybackSessionPackage()',
       'AppUpdatePackage()',
+      'VegaPlayerPackage()',
     ];
 
     for (const pkg of packagesToAdd) {
@@ -160,6 +161,23 @@ function withCustomNativeModules(config) {
         /dependencies\s*\{/,
         match =>
           `${match}\n    implementation 'androidx.media3:media3-transformer:1.8.0'\n`,
+      );
+    }
+
+    // Native VegaPlayerView (Media3 + FFmpeg software audio/video fallback)
+    if (!contents.includes('androidx.media3:media3-exoplayer')) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        match =>
+          `${match}
+    implementation 'androidx.media3:media3-exoplayer:1.8.0'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.8.0'
+    implementation 'androidx.media3:media3-exoplayer-smoothstreaming:1.8.0'
+    implementation 'androidx.media3:media3-exoplayer-rtsp:1.8.0'
+    implementation 'androidx.media3:media3-datasource-okhttp:1.8.0'
+    implementation 'androidx.media3:media3-ui:1.8.0'
+    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1'\n`,
       );
     }
 
