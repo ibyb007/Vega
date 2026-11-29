@@ -22,24 +22,14 @@ import {
   ToastAndroid,
   findNodeHandle,
 } from 'react-native';
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withTiming,
-  Easing,
-} from 'react-native-reanimated';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { TVFocusablePressable } from '../../components/tv/TVFocusablePressable';
 import {
-  TVPosterRow,
-  TVPosterRowHandle,
-  POSTER_ROW_HEIGHT,
-  POSTER_CARD_WIDTH,
-  POSTER_CARD_HEIGHT,
-  PosterCursorStore,
-  createPosterCursorStore,
-  posterItemKey,
-} from '../../components/tv/TVPosterRow';
+  VegaBrowse,
+  VegaBrowseItemEvent,
+  VegaBrowseNeedMoreEvent,
+  VegaBrowseRowPayload,
+} from '../../lib/native/VegaBrowse';
 import { TVDiscoverResultsView } from './TVDiscoverResultsView';
 import { TVStreamPickerModal, StreamPickerOption } from '../../components/tv/TVStreamPickerModal';
 import { getStremioDirectMatch, isStremioProvider } from '../../lib/services/stremioAddon';
@@ -258,6 +248,10 @@ interface DiscoverRowData {
 const MAX_ROW_POSTS = 300;
 const EMPTY_ITEMS: CatalogMediaItem[] = [];
 const ROW_LOOKAHEAD = 3;
+const POSTER_CARD_WIDTH = 132;
+const POSTER_CARD_HEIGHT = 198;
+const posterItemKey = (rowKey: string, index: number, id: string) =>
+  `${rowKey}@@${index}@@${id}`;
 // Top of the rows' viewport (the hero shows above it).
 const ROW_TOP = 220;
 
@@ -1032,8 +1026,8 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
 
   // Left-edge refs for the native nav rail's Left-key/entry-focus link
   const manageBtnRef = useRef<View | null>(null);
+  const [manageBtnHandle, setManageBtnHandle] = useState<number | null>(null);
   const browseHostNodeRef = useRef<View | null>(null);
-  const [browseHostHandle, setBrowseHostHandle] = useState<number | null>(null);
   const sourcesRowFirstRef = useRef<View | null>(null);
 
   const excludedQualities = useMemo(
@@ -1241,162 +1235,53 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
     [catalogs, hiddenCatalogs, visibleRowCount, rowData],
   );
 
-  // Vertical position: the focused row slides to the top of the viewport.
-  const rowIndexOfKey = (key: string | null) =>
-    key ? Math.max(0, browseRows.findIndex((c) => catalogKey(c) === key)) : 0;
-  const translateY = useSharedValue(-rowIndexOfKey(lastFocusedDiscoverRowKey) * POSTER_ROW_HEIGHT);
-  const animatedRowsStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: translateY.value }],
-  }));
-
-  // Single-host JS cursor (same pattern as TVSettingsScreen / TVDetailsScreen):
-  // native focus stays on one stable Pressable covering the browse stage so
-  // held D-pad keys never drop focus between scrolling card Views.
-  const cursorRef = useRef<PosterCursorStore | null>(null);
-  if (!cursorRef.current) {
-    const initialKey =
-      lastFocusedDiscoverBrowseKey && lastFocusedDiscoverBrowseKey !== 'manage-btn'
-        ? lastFocusedDiscoverBrowseKey
-        : null;
-    cursorRef.current = createPosterCursorStore(initialKey);
-  }
-  const cursor = cursorRef.current;
-
+  // Initial cursor restoration when mounting/returning to Browse mode.
   const initialParsed = parseBrowsePosterKey(lastFocusedDiscoverBrowseKey);
   const cursorPosRef = useRef<{ rowKey: string | null; col: number }>({
     rowKey: initialParsed?.rowKey ?? lastFocusedDiscoverRowKey,
     col: initialParsed?.col ?? 0,
   });
-  const hostFocusedRef = useRef(false);
   const browseRowsRef = useRef(browseRows);
   browseRowsRef.current = browseRows;
-  const rowHandlesRef = useRef<Record<string, TVPosterRowHandle | null>>({});
-  const registerRowHandle = useCallback((rowKey: string, handle: TVPosterRowHandle | null) => {
-    rowHandlesRef.current[rowKey] = handle;
-  }, []);
 
-  const selectPoster = useCallback(
-    (rowKey: string, col: number, rowIndex: number, updateHero = true) => {
-      const items = rowDataRef.current[rowKey]?.items ?? [];
-      const clampedCol = items.length > 0 ? Math.max(0, Math.min(items.length - 1, col)) : 0;
-      cursorPosRef.current = { rowKey, col: clampedCol };
-      lastFocusedDiscoverRowKey = rowKey;
-
-      setVisibleRowCount((c) =>
-        rowIndex + ROW_LOOKAHEAD + 1 > c ? rowIndex + ROW_LOOKAHEAD + 1 : c,
-      );
-      translateY.value = withTiming(-rowIndex * POSTER_ROW_HEIGHT, {
-        duration: 160,
-        easing: Easing.out(Easing.quad),
-      });
-
-      if (items.length === 0) {
-        cursor.setKey(null);
-        return;
-      }
-
-      const item = items[clampedCol];
-      const itemKey = posterItemKey(rowKey, clampedCol, String(item?.id ?? clampedCol));
-      lastFocusedDiscoverBrowseKey = itemKey;
-      cursor.setKey(itemKey);
-      rowHandlesRef.current[rowKey]?.selectCol(clampedCol);
-
-      if (updateHero) {
-        const cat = catalogByKeyRef.current[rowKey];
-        if (cat) focusHero(item, cat.baseEndpoint);
-      }
-    },
-    [cursor, translateY, focusHero],
-  );
-
-  // Keep cursor anchored to a valid row and populate initial / newly-loaded row
-  // selection (and hero) once catalog items arrive.
+  // Populate initial hero when catalog rows arrive.
+  const initialHeroSetForBrowseRef = useRef(false);
   useEffect(() => {
     if (screenMode !== 'browse' || browseRows.length === 0) return;
     const { rowKey, col } = cursorPosRef.current;
     const foundIdx = rowKey ? browseRows.findIndex((c) => catalogKey(c) === rowKey) : -1;
-    if (foundIdx < 0) {
-      const firstKey = catalogKey(browseRows[0]);
-      selectPoster(firstKey, 0, 0, true);
-      return;
+    const activeIdx = foundIdx >= 0 ? foundIdx : 0;
+    const activeCat = browseRows[activeIdx];
+    const activeKey = catalogKey(activeCat);
+    const items = rowData[activeKey]?.items ?? EMPTY_ITEMS;
+    if (items.length > 0 && !initialHeroSetForBrowseRef.current) {
+      initialHeroSetForBrowseRef.current = true;
+      const clampedCol = Math.max(0, Math.min(items.length - 1, foundIdx >= 0 ? col : 0));
+      cursorPosRef.current = { rowKey: activeKey, col: clampedCol };
+      focusHero(items[clampedCol], activeCat.baseEndpoint);
     }
-    translateY.value = withTiming(-foundIdx * POSTER_ROW_HEIGHT, {
-      duration: 160,
-      easing: Easing.out(Easing.quad),
-    });
-    const activeKey = catalogKey(browseRows[foundIdx]);
-    const items = rowData[activeKey]?.items ?? [];
-    if (items.length > 0 && (!cursor.key || !cursor.key.startsWith(`${activeKey}@@`) || col >= items.length)) {
-      selectPoster(activeKey, Math.min(col, items.length - 1), foundIdx, !cursor.key);
-    }
-  }, [browseRows, rowData, screenMode, cursor, selectPoster, translateY]);
+  }, [browseRows, rowData, screenMode, focusHero]);
 
-  const moveCursor = useCallback(
-    (dRow: number, dCol: number) => {
-      const rows = browseRowsRef.current;
-      if (rows.length === 0) return;
-      const curRowKey = cursorPosRef.current.rowKey ?? catalogKey(rows[0]);
-      let rowIdx = rows.findIndex((c) => catalogKey(c) === curRowKey);
-      if (rowIdx < 0) rowIdx = 0;
-      const activeRowKey = catalogKey(rows[rowIdx]);
-      const items = rowDataRef.current[activeRowKey]?.items ?? [];
-      let colIdx = Math.max(0, Math.min(Math.max(0, items.length - 1), cursorPosRef.current.col));
-
-      if (dCol !== 0) {
-        const nextCol = colIdx + dCol;
-        if (nextCol < 0) {
-          NavRail.focusRoute('discover');
-          return;
-        }
-        if (nextCol >= items.length) return;
-        selectPoster(activeRowKey, nextCol, rowIdx, true);
-        return;
-      }
-
-      const nextRowIdx = rowIdx + dRow;
-      if (nextRowIdx < 0) {
-        lastFocusedDiscoverBrowseKey = 'manage-btn';
-        lastFocusedDiscoverRowKey = null;
-        requestRefocus();
-        return;
-      }
-      if (nextRowIdx >= rows.length) return;
-      const nextRowKey = catalogKey(rows[nextRowIdx]);
-      const nextItems = rowDataRef.current[nextRowKey]?.items ?? [];
-      const visualX = rowHandlesRef.current[activeRowKey]?.getVisualX(colIdx) ?? 12;
-      const nextCol =
-        rowHandlesRef.current[nextRowKey]?.findColNearVisualX(visualX, nextItems.length) ?? 0;
-      selectPoster(nextRowKey, nextCol, nextRowIdx, true);
-    },
-    [requestRefocus, selectPoster],
+  const nativeBrowseRows: VegaBrowseRowPayload[] = useMemo(
+    () =>
+      browseRows.map((cat) => {
+        const key = catalogKey(cat);
+        const d = rowData[key];
+        return {
+          key,
+          title: catalogDisplayName(cat),
+          sourceLabel: cat.manifestName,
+          loading: !d || d.loading || !d.loaded,
+          items: (d ? d.items : EMPTY_ITEMS).map((item, idx) => ({
+            id: String(item?.id ?? idx),
+            title: item?.title ?? '',
+            poster: item?.poster ?? '',
+            cardType: 'poster' as const,
+          })),
+        };
+      }),
+    [browseRows, rowData],
   );
-
-  useEffect(() => {
-    const KEYCODE_DPAD_UP = 19;
-    const KEYCODE_DPAD_DOWN = 20;
-    const KEYCODE_DPAD_LEFT = 21;
-    const KEYCODE_DPAD_RIGHT = 22;
-    const sub = DeviceEventEmitter.addListener('onKeyDown', (e: { keyCode?: number }) => {
-      if (!hostFocusedRef.current || screenModeRef.current !== 'browse' || manageVisibleRef.current) {
-        return;
-      }
-      switch (e?.keyCode) {
-        case KEYCODE_DPAD_RIGHT:
-          moveCursor(0, 1);
-          break;
-        case KEYCODE_DPAD_LEFT:
-          moveCursor(0, -1);
-          break;
-        case KEYCODE_DPAD_DOWN:
-          moveCursor(1, 0);
-          break;
-        case KEYCODE_DPAD_UP:
-          moveCursor(-1, 0);
-          break;
-      }
-    });
-    return () => sub.remove();
-  }, [moveCursor]);
 
   const handleItemPress = useCallback(
     async (item: CatalogMediaItem, cat?: DiscoverCatalog) => {
@@ -2346,38 +2231,56 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
     (el: View | null) => {
       manageBtnRef.current = el;
       setItemRef('manage-btn', el);
-      if (el) wireCatalogsBtnLinks();
+      if (el) {
+        const handle = findNodeHandle(el);
+        setManageBtnHandle((prev) => (prev === handle ? prev : handle ?? null));
+        wireCatalogsBtnLinks();
+      } else {
+        setManageBtnHandle(null);
+      }
     },
     [setItemRef, wireCatalogsBtnLinks],
   );
 
-  const handleStageFocus = useCallback(() => {
-    hostFocusedRef.current = true;
-    cursor.setFocused(true);
-    registerRailLeftEdge('discover', browseHostNodeRef.current);
-    const rows = browseRowsRef.current;
-    if (rows.length > 0) {
-      const curRowKey = cursorPosRef.current.rowKey ?? catalogKey(rows[0]);
-      let rowIdx = rows.findIndex((c) => catalogKey(c) === curRowKey);
-      if (rowIdx < 0) rowIdx = 0;
-      const activeKey = catalogKey(rows[rowIdx]);
-      selectPoster(activeKey, cursorPosRef.current.col, rowIdx, true);
+  const handleNativeItemFocused = useCallback(
+    (ev: VegaBrowseItemEvent) => {
+      cursorPosRef.current = { rowKey: ev.rowKey, col: ev.colIndex };
+      lastFocusedDiscoverRowKey = ev.rowKey;
+      lastFocusedDiscoverBrowseKey = posterItemKey(ev.rowKey, ev.colIndex, ev.itemId);
+      setVisibleRowCount((c) =>
+        ev.rowIndex + ROW_LOOKAHEAD + 1 > c ? ev.rowIndex + ROW_LOOKAHEAD + 1 : c,
+      );
+      const item = rowDataRef.current[ev.rowKey]?.items?.[ev.colIndex];
+      const cat = catalogByKeyRef.current[ev.rowKey];
+      if (item && cat) {
+        focusHero(item, cat.baseEndpoint);
+      }
+    },
+    [focusHero],
+  );
+
+  const handleNativeItemPress = useCallback(
+    (ev: VegaBrowseItemEvent) => {
+      const item = rowDataRef.current[ev.rowKey]?.items?.[ev.colIndex];
+      if (item) {
+        handleRowCardPress(ev.rowKey, item);
+      }
+    },
+    [handleRowCardPress],
+  );
+
+  const handleNativeNeedMore = useCallback(
+    (ev: VegaBrowseNeedMoreEvent) => {
+      loadMoreRow(ev.rowKey);
+    },
+    [loadMoreRow],
+  );
+
+  const handleNativeBrowseFocusChange = useCallback((focused: boolean) => {
+    if (focused) {
+      registerRailLeftEdge('discover', browseHostNodeRef.current);
     }
-  }, [cursor, selectPoster]);
-
-  const handleStageBlur = useCallback(() => {
-    hostFocusedRef.current = false;
-    cursor.setFocused(false);
-  }, [cursor]);
-
-  const handleStagePress = useCallback(() => {
-    const rows = browseRowsRef.current;
-    if (rows.length === 0) return;
-    const curRowKey = cursorPosRef.current.rowKey ?? catalogKey(rows[0]);
-    const items = rowDataRef.current[curRowKey]?.items ?? [];
-    const item = items[cursorPosRef.current.col];
-    if (item) handleRowCardPress(curRowKey, item);
-  }, [handleRowCardPress]);
+  }, []);
 
   const browseHostRef = useCallback(
     (el: View | null) => {
@@ -2385,24 +2288,10 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
       setItemRef(BROWSE_HOST_KEY, el);
       if (el) {
         registerRailLeftEdge('discover', el);
-        const handle = findNodeHandle(el);
-        if (handle != null) {
-          (el as any).setNativeProps?.({
-            nextFocusUp: handle,
-            nextFocusDown: handle,
-            nextFocusLeft: handle,
-            nextFocusRight: handle,
-          });
-          setBrowseHostHandle((prev) => (prev === handle ? prev : handle));
-        }
         wireCatalogsBtnLinks();
-      } else {
-        hostFocusedRef.current = false;
-        cursor.setFocused(false);
-        setBrowseHostHandle(null);
       }
     },
-    [setItemRef, wireCatalogsBtnLinks, cursor],
+    [setItemRef, wireCatalogsBtnLinks],
   );
 
   // `hasTVPreferredFocus` makes Android call requestFocus() every time the prop
@@ -2561,47 +2450,21 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
           </Text>
         </View>
       ) : (
-        <Pressable
+        <VegaBrowse
           key={browseHostKey}
           ref={browseHostRef}
-          focusable
+          rows={nativeBrowseRows}
+          selectedRowKey={cursorPosRef.current.rowKey ?? undefined}
+          selectedCol={cursorPosRef.current.col}
+          allowExitUp={true}
+          nextFocusUpTag={manageBtnHandle ?? -1}
           hasTVPreferredFocus={browseHostPreferFocus}
-          onFocus={handleStageFocus}
-          onBlur={handleStageBlur}
-          onPress={handleStagePress}
-          {...(browseHostHandle != null
-            ? ({
-                nextFocusUp: browseHostHandle,
-                nextFocusDown: browseHostHandle,
-                nextFocusLeft: browseHostHandle,
-                nextFocusRight: browseHostHandle,
-              } as any)
-            : {})}
-          style={styles.stageViewport}
-        >
-          <Animated.View style={[styles.slidingRows, animatedRowsStyle]}>
-            {browseRows.map((cat) => {
-              const key = catalogKey(cat);
-              const d = rowData[key];
-              const initCol =
-                cursorPosRef.current.rowKey === key ? cursorPosRef.current.col : 0;
-              return (
-                <TVPosterRow
-                  key={key}
-                  rowKey={key}
-                  title={catalogDisplayName(cat)}
-                  sourceLabel={cat.manifestName}
-                  items={d ? d.items : EMPTY_ITEMS}
-                  loading={!d || d.loading || !d.loaded}
-                  cursor={cursor}
-                  initialCol={initCol}
-                  onNeedMore={loadMoreRow}
-                  registerRowHandle={registerRowHandle}
-                />
-              );
-            })}
-          </Animated.View>
-        </Pressable>
+          onItemFocused={handleNativeItemFocused}
+          onItemPress={handleNativeItemPress}
+          onNeedMore={handleNativeNeedMore}
+          onBrowseFocusChange={handleNativeBrowseFocusChange}
+          style={[styles.stageViewport, styles.slidingRows]}
+        />
       )}
 
       {/* The only control on this screen besides the rows. */}

@@ -96,6 +96,7 @@ function withCustomNativeModules(config) {
       'UriPermissionPackage()',
       'ImageAccentPackage()',
       'CookieManagerPackage()',
+      'VegaBrowsePackage()',
     ];
 
     for (const pkg of packagesToAdd) {
@@ -190,6 +191,14 @@ function withCustomNativeModules(config) {
         /dependencies\s*\{/,
         match =>
           `${match}\n    implementation 'androidx.palette:palette:1.0.0'\n`,
+      );
+    }
+
+    if (!contents.includes('androidx.recyclerview:recyclerview')) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        match =>
+          `${match}\n    implementation 'androidx.recyclerview:recyclerview:1.3.2'\n    implementation 'io.coil-kt:coil:2.7.0'\n`,
       );
     }
 
