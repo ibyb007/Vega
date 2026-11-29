@@ -2215,7 +2215,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
               {/* Play / Pause */}
               <TVFocusablePressable
                 hasTVPreferredFocus={!isSeekbarFocused && !isSeeking}
-                scaleFocused={1.12}
+                scaleFocused={1.08}
                 focusedBorderColor="#8A5CF6"
                 borderRadius={8}
                 onFocus={() => resetInactivityTimer()}
@@ -2230,7 +2230,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
                 {() => (
                   <MaterialCommunityIcons
                     name={paused ? 'play' : 'pause'}
-                    size={26}
+                    size={24}
                     color="#FFFFFF"
                   />
                 )}
@@ -2238,7 +2238,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
 
               {/* 10s Rewind */}
               <TVFocusablePressable
-                scaleFocused={1.12}
+                scaleFocused={1.08}
                 focusedBorderColor="#8A5CF6"
                 borderRadius={8}
                 onFocus={() => resetInactivityTimer()}
@@ -2249,12 +2249,12 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
                 onPressOut={stopHoldSeek}
                 style={styles.controlBtn}
               >
-                {() => <MaterialCommunityIcons name="rewind-10" size={24} color="#FFFFFF" />}
+                {() => <MaterialCommunityIcons name="rewind-10" size={22} color="#FFFFFF" />}
               </TVFocusablePressable>
 
               {/* 10s Forward */}
               <TVFocusablePressable
-                scaleFocused={1.12}
+                scaleFocused={1.08}
                 focusedBorderColor="#8A5CF6"
                 borderRadius={8}
                 onFocus={() => resetInactivityTimer()}
@@ -2265,20 +2265,20 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
                 onPressOut={stopHoldSeek}
                 style={styles.controlBtn}
               >
-                {() => <MaterialCommunityIcons name="fast-forward-10" size={24} color="#FFFFFF" />}
+                {() => <MaterialCommunityIcons name="fast-forward-10" size={22} color="#FFFFFF" />}
               </TVFocusablePressable>
 
               {/* Next Episode Button */}
               {hasNextEpisode && (
                 <TVFocusablePressable
-                  scaleFocused={1.12}
+                  scaleFocused={1.08}
                   focusedBorderColor="#8A5CF6"
                   borderRadius={8}
                   onFocus={() => resetInactivityTimer()}
                   onPress={handleNextEpisode}
                   style={styles.controlBtn}
                 >
-                  {() => <MaterialCommunityIcons name="skip-next" size={26} color="#FFFFFF" />}
+                  {() => <MaterialCommunityIcons name="skip-next" size={24} color="#FFFFFF" />}
                 </TVFocusablePressable>
               )}
 
@@ -2289,7 +2289,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
                 borderRadius={8}
                 onFocus={() => resetInactivityTimer()}
                 onPress={openInVLC}
-                style={[styles.controlBtn, styles.vlcBtn]}
+                style={[styles.controlPillBtn, styles.vlcBtn]}
               >
                 {() => (
                   <View style={styles.vlcBtnInner}>
@@ -2301,7 +2301,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
 
               {/* Audio Selector */}
               <TVFocusablePressable
-                scaleFocused={1.12}
+                scaleFocused={1.08}
                 focusedBorderColor="#8A5CF6"
                 borderRadius={8}
                 onFocus={() => resetInactivityTimer()}
@@ -2313,48 +2313,44 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
 
               {/* Audio Boost Profile Switcher */}
               <TVFocusablePressable
-                scaleFocused={1.12}
+                scaleFocused={1.08}
                 focusedBorderColor="#8A5CF6"
                 borderRadius={8}
                 onFocus={() => resetInactivityTimer()}
                 onPress={handleCycleAudioBoost}
-                style={[
-                  styles.controlBtn,
-                  audioBoostProfile !== 'off' && styles.activeIconBtn,
-                ]}
+                style={
+                  audioBoostProfile === 'off'
+                    ? styles.controlBtn
+                    : [styles.controlPillBtn, styles.activePillBtn]
+                }
               >
-                {() => (
-                  <View style={styles.boostBtnInner}>
-                  <MaterialCommunityIcons
-                    name={
-                      audioBoostProfile === 'rich'
-                        ? 'surround-sound'
-                        : audioBoostProfile === 'dialogue'
-                        ? 'account-voice'
-                        : audioBoostProfile === 'cinematic'
-                        ? 'movie-open'
-                        : 'volume-medium'
-                    }
-                    size={22}
-                    color={audioBoostProfile !== 'off' ? '#A78BFA' : '#9CA3AF'}
-                  />
-                  <Text
-                    style={[
-                      styles.boostLabel,
-                      audioBoostProfile !== 'off' && styles.boostLabelActive,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {audioBoostProfile === 'rich'
+                {() => {
+                  const iconName =
+                    audioBoostProfile === 'rich'
+                      ? 'surround-sound'
+                      : audioBoostProfile === 'dialogue'
+                      ? 'account-voice'
+                      : audioBoostProfile === 'cinematic'
+                      ? 'movie-open'
+                      : 'volume-medium';
+                  if (audioBoostProfile === 'off') {
+                    return <MaterialCommunityIcons name={iconName} size={22} color="#9CA3AF" />;
+                  }
+                  const boostLabel =
+                    audioBoostProfile === 'rich'
                       ? 'Immersive'
                       : audioBoostProfile === 'cinematic'
                       ? 'Cinematic'
-                      : audioBoostProfile === 'dialogue'
-                      ? 'Dialogue'
-                      : 'Off'}
-                  </Text>
-                  </View>
-                )}
+                      : 'Dialogue';
+                  return (
+                    <View style={styles.pillInner}>
+                      <MaterialCommunityIcons name={iconName} size={20} color="#A78BFA" />
+                      <Text style={[styles.pillText, styles.activePillText]} numberOfLines={1}>
+                        {boostLabel}
+                      </Text>
+                    </View>
+                  );
+                }}
               </TVFocusablePressable>
 
               {/* Subtitles Selector */}
@@ -2418,7 +2414,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
               {/* Episodes List */}
               {episodes.length > 0 && (
                 <TVFocusablePressable
-                  scaleFocused={1.12}
+                  scaleFocused={1.08}
                   focusedBorderColor="#8A5CF6"
                   borderRadius={8}
                   onFocus={() => resetInactivityTimer()}
@@ -2444,7 +2440,9 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
                 {() => (
                   <View style={styles.pillInner}>
                     <MaterialCommunityIcons name="aspect-ratio" size={20} color="#FFFFFF" />
-                    <Text style={styles.pillText}>{resizeMode.toUpperCase()}</Text>
+                    <Text style={styles.pillText}>
+                      {resizeMode === 'contain' ? 'FIT' : resizeMode.toUpperCase()}
+                    </Text>
                   </View>
                 )}
               </TVFocusablePressable>
@@ -3286,25 +3284,21 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   controlBtn: {
-    padding: 10,
+    width: 44,
+    height: 44,
     backgroundColor: 'rgba(255, 255, 255, 0.12)',
     justifyContent: 'center',
     alignItems: 'center',
   },
   controlPillBtn: {
-    paddingVertical: 8,
+    height: 44,
     paddingHorizontal: 14,
     backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   activePillBtn: {
     backgroundColor: 'rgba(138, 92, 246, 0.25)',
-    borderWidth: 1,
-    borderColor: '#8A5CF6',
-  },
-  activeIconBtn: {
-    backgroundColor: 'rgba(138, 92, 246, 0.25)',
-    borderWidth: 1,
-    borderColor: '#8A5CF6',
   },
   activePillText: {
     color: '#A78BFA',
@@ -3322,23 +3316,7 @@ const styles = StyleSheet.create({
   },
   vlcBtn: {
     backgroundColor: 'rgba(245, 158, 11, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(245, 158, 11, 0.4)',
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  boostBtnInner: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  boostLabel: {
-    color: '#9CA3AF',
-    fontSize: 9,
-    fontWeight: '600',
-    marginTop: 1,
-  },
-  boostLabelActive: {
-    color: '#A78BFA',
+    paddingHorizontal: 12,
   },
   vlcBtnInner: {
     flexDirection: 'row',
