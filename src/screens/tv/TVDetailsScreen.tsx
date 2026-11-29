@@ -10,13 +10,16 @@ import {
   ActivityIndicator,
   ToastAndroid,
   Modal,
-  Pressable,
-  DeviceEventEmitter,
-  findNodeHandle,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { TVFocusablePressable } from '../../components/tv/TVFocusablePressable';
+import {
+  VegaEpisodeList,
+  VegaCreditsRow,
+  VegaDetailRowPayload,
+  VegaEpisodeEvent,
+} from '../../lib/native/VegaDetailsViews';
 import useContentStore from '../../lib/zustand/contentStore';
 import { providerManager } from '../../lib/services/ProviderManager';
 import {
@@ -158,12 +161,6 @@ const formatRemainingLabel = (seconds: number): string => {
   return rest ? `${hours}h ${rest}m left` : `${hours}h left`;
 };
 
-const KEYCODE_DPAD_UP = 19;
-const KEYCODE_DPAD_DOWN = 20;
-const KEYCODE_DPAD_LEFT = 21;
-const KEYCODE_DPAD_RIGHT = 22;
-// Row the cursor sits on is held this far down the viewport while paging
-// (vertical source lists only).
 const LIST_FOCUS_ANCHOR = 0.4;
 
 // Action row (season / quality picker + resume pill).
@@ -173,17 +170,6 @@ const PILL_MAX_COLLAPSED = 460;
 // Width the picker shrinks to while the resume pill is focused.
 const PICKER_COMPACT_W = 210;
 
-// Horizontal episode card geometry. Explicit pixel sizes on purpose: Fabric
-// collapses percentage / absoluteFill-sized containers on this device.
-const EPISODE_CARD_W = 300;
-const EPISODE_CARD_H = 176;
-const EPISODE_CARD_GAP = 14;
-// Space kept around the focused (scaled) card so it is never clipped.
-const EPISODE_ROW_PAD_V = 12;
-const EPISODE_ROW_PAD_H = 8;
-// Credits strip: photo size and the strip's explicit height.
-const CREDIT_PHOTO = 104;
-const CREDIT_ROW_H = 190;
 // Title fanart / clearlogo bounds -- matches TVDiscoverResultsView's targetLogo.
 const LOGO_MAX_W = 320;
 const LOGO_MAX_H = 100;
@@ -210,480 +196,6 @@ const parseRuntimeMinutes = (value: string | number | undefined | null): number 
 };
 
 // Episodes are horizontal cards (thumbnail, synopsis, runtime, rating); a
-// plain server/quality row is used for non-episode lists. Purely
-// presentational: rows are NOT focusable. The whole list is one native focus
-// target (see `EpisodeList`), and the highlighted row is JS state.
-const EpisodeRow = React.memo(function EpisodeRow({
-  row,
-  selected,
-  resumePosition,
-  onLayout,
-}: {
-  row: DetailRow;
-  selected: boolean;
-  resumePosition?: number;
-  onLayout: (key: string, x: number, y: number, w: number, h: number) => void;
-}) {
-  const focused = selected;
-  const handleLayout = (e: any) => {
-    const l = e.nativeEvent.layout;
-    onLayout(row.key, l.x, l.y, l.width, l.height);
-  };
-
-  if (row.isEpisode) {
-    return (
-      <View onLayout={handleLayout} style={[styles.hCard, selected && styles.hCardSelected]}>
-        {row.thumb ? (
-          <Image
-            source={{ uri: row.thumb }}
-            style={styles.hCardImage}
-            resizeMode="cover"
-            // Skips the fade-in transition on Android -- adds up across a
-            // long row of thumbs mounting in quick succession.
-            fadeDuration={0}
-          />
-        ) : null}
-        <LinearGradient
-          colors={['rgba(10, 10, 14, 0.10)', 'rgba(10, 10, 14, 0.72)', 'rgba(10, 10, 14, 0.96)']}
-          locations={[0, 0.42, 1]}
-          style={styles.hCardScrim}
-        />
-        {row.isResumeTarget && resumePosition ? (
-          <Text style={styles.hResumeBadge}>
-            Resume {Math.floor(resumePosition / 60)}:
-            {String(Math.floor(resumePosition % 60)).padStart(2, '0')}
-          </Text>
-        ) : null}
-        <View style={styles.hCardBody}>
-          {row.episodeNumber != null ? (
-            <View style={styles.hBadge}>
-              <Text style={styles.hBadgeText}>EPISODE {row.episodeNumber}</Text>
-            </View>
-          ) : null}
-          <Text numberOfLines={1} style={styles.hTitle}>
-            {row.cardTitle || row.title}
-          </Text>
-          {row.overview ? (
-            <Text numberOfLines={3} style={styles.hOverview}>
-              {row.overview}
-            </Text>
-          ) : null}
-          <View style={styles.hMetaRow}>
-            {row.runtimeLabel ? (
-              <View style={styles.hMetaItem}>
-                <MaterialCommunityIcons name="clock-outline" size={13} color="#D1D5DB" />
-                <Text style={styles.hMetaText}>{row.runtimeLabel}</Text>
-              </View>
-            ) : null}
-            {row.ratingLabel ? (
-              <View style={styles.hMetaItem}>
-                <View style={styles.hRatingTag}>
-                  <Text style={styles.hRatingTagText}>{row.ratingSource || 'IMDb'}</Text>
-                </View>
-                <Text style={styles.hRatingValue}>{row.ratingLabel}</Text>
-              </View>
-            ) : null}
-            {row.sizeLabel ? (
-              <View style={styles.hMetaItem}>
-                <MaterialCommunityIcons name="harddisk" size={13} color="#D1D5DB" />
-                <Text style={styles.hMetaText}>{row.sizeLabel}</Text>
-              </View>
-            ) : null}
-            <View style={styles.hMetaSpacer} />
-            {row.releaseDate ? (
-              <Text numberOfLines={1} style={styles.hMetaText}>
-                {row.releaseDate}
-              </Text>
-            ) : null}
-          </View>
-        </View>
-      </View>
-    );
-  }
-
-  return (
-    <View
-      onLayout={handleLayout}
-      style={[
-        styles.sourceRow,
-        styles.rowFrame,
-        { borderRadius: 10 },
-        selected && styles.rowSelected,
-      ]}
-    >
-      <View style={styles.episodeInner}>
-        <View style={[styles.playCircle, focused && styles.playCircleFocused]}>
-          <MaterialCommunityIcons name="play" size={18} color="#FFFFFF" />
-        </View>
-        <View style={styles.episodeTextWrap}>
-          <Text numberOfLines={1} style={styles.sourceText}>
-            {row.title}
-          </Text>
-        </View>
-        {!!row.sizeLabel && (
-          <View style={styles.sizeBadge}>
-            <Text style={styles.sizeBadgeText}>{row.sizeLabel}</Text>
-          </View>
-        )}
-        {row.isResumeTarget && resumePosition ? (
-          <Text style={styles.resumeBadge}>
-            Resume {Math.floor(resumePosition / 60)}:
-            {String(Math.floor(resumePosition % 60)).padStart(2, '0')}
-          </Text>
-        ) : null}
-      </View>
-    </View>
-  );
-});
-
-// The episode / source list as ONE native focus target. Episodes are a
-// horizontal row: Left/Right never move native focus between cards, the
-// cursor is JS state advanced from the raw key stream (every repeat of a held
-// key arrives) and the row scrolls under it. Server/quality lists keep the
-// original vertical behaviour (Up/Down, page scroll). A transparent Pressable
-// sits over the cursor row and is what actually holds focus (and receives OK).
-const EpisodeList = React.memo(function EpisodeList({
-  rows,
-  targetKey,
-  focusNonce,
-  paused,
-  resumeHint,
-  onPressRow,
-  onRowLayout,
-  onWrapperLayout,
-  scrollToRow,
-  onFocusList,
-  onCursorRow,
-}: {
-  rows: DetailRow[];
-  // Row that should take focus when the list mounts / is refocused (or null).
-  targetKey: string | null;
-  focusNonce: number;
-  // A modal (season picker, server picker) is open: ignore keys.
-  paused: boolean;
-  resumeHint?: { position?: number };
-  onPressRow: (row: DetailRow) => void;
-  onRowLayout: (key: string, y: number, h: number) => void;
-  onWrapperLayout: (y: number) => void;
-  // Vertical (source list) page scroll.
-  scrollToRow: (key: string) => boolean;
-  // The horizontal episode row took focus: bring the page back to the top so
-  // the whole row is on screen.
-  onFocusList?: () => void;
-  // The cursor came to rest on a row (with the row after it, if any).
-  onCursorRow?: (row: DetailRow, next?: DetailRow) => void;
-}) {
-  const { width: windowWidth } = useWindowDimensions();
-  const horizontal = rows[0]?.isEpisode === true;
-  const firstKey = rows[0]?.key ?? null;
-  const [selectedKey, setSelectedKey] = useState<string | null>(targetKey ?? firstKey);
-  const selectedKeyRef = useRef<string | null>(targetKey ?? firstKey);
-  const [listFocused, setListFocused] = useState(false);
-  const listFocusedRef = useRef(false);
-  const pausedRef = useRef(paused);
-  pausedRef.current = paused;
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
-  const pendingScrollKeyRef = useRef<string | null>(null);
-  const layoutsRef = useRef<Record<string, { x: number; y: number; w: number; h: number }>>({});
-  const [, setLayoutTick] = useState(0);
-  const [hostHandle, setHostHandle] = useState<number | null>(null);
-  const onFocusListRef = useRef(onFocusList);
-  onFocusListRef.current = onFocusList;
-  const onCursorRowRef = useRef(onCursorRow);
-  onCursorRowRef.current = onCursorRow;
-
-  // Horizontal row scroll state. The ScrollView's own scrolling is off, so
-  // `hOffsetRef` is the single source of truth for its offset.
-  const hScrollRef = useRef<ScrollView | null>(null);
-  const hOffsetRef = useRef(0);
-  const hViewportRef = useRef(0);
-
-  // Focus preference is decided when the host mounts and never flipped later
-  // (re-applying hasTVPreferredFocus calls requestFocus() again, which is what
-  // pulled focus around under a held key). A new nonce remounts the host.
-  const hostKey = `ep-host${targetKey ? `-f${focusNonce}` : ''}`;
-  const preferredMemoRef = useRef<Record<string, boolean>>({});
-  if (!(hostKey in preferredMemoRef.current)) {
-    preferredMemoRef.current[hostKey] = targetKey != null;
-  }
-  const preferFocus = preferredMemoRef.current[hostKey];
-
-  // Keep the cursor on a row that exists (block chips / season switch).
-  const effectiveKey =
-    selectedKey && rows.some((r) => r.key === selectedKey) ? selectedKey : firstKey;
-  const selectedIndex = effectiveKey ? rows.findIndex((r) => r.key === effectiveKey) : -1;
-  useEffect(() => {
-    if (effectiveKey !== selectedKeyRef.current) {
-      selectedKeyRef.current = effectiveKey;
-      setSelectedKey(effectiveKey);
-    }
-  }, [effectiveKey]);
-
-  // Tell the screen where the cursor is (it warms that episode's streams).
-  // The screen debounces, so a held key sweeping the row costs nothing.
-  useEffect(() => {
-    if (!listFocused || !effectiveKey) return;
-    const list = rowsRef.current;
-    const idx = list.findIndex((r) => r.key === effectiveKey);
-    if (idx >= 0) onCursorRowRef.current?.(list[idx], list[idx + 1]);
-  }, [listFocused, effectiveKey]);
-
-  // Brings the cursor row into view. Horizontal: scrolls the row only when
-  // the card is not fully visible. Vertical: the page-level scroll. Returns
-  // false when layouts are not known yet (caller retries once they are).
-  const scrollToKey = useCallback(
-    (key: string): boolean => {
-      if (!horizontal) return scrollToRow(key);
-      const l = layoutsRef.current[key];
-      const viewport = hViewportRef.current;
-      if (!l || !viewport) return false;
-      const margin = 24;
-      const offset = hOffsetRef.current;
-      let next = offset;
-      if (l.x - margin < offset) next = Math.max(0, l.x - margin);
-      else if (l.x + l.w + margin > offset + viewport) next = l.x + l.w + margin - viewport;
-      if (next !== offset) {
-        hOffsetRef.current = next;
-        hScrollRef.current?.scrollTo({ x: next, y: 0, animated: true });
-      }
-      return true;
-    },
-    [horizontal, scrollToRow],
-  );
-
-  // A new focus target (restore, season/quality pick) moves the cursor to it.
-  useEffect(() => {
-    if (!targetKey) return;
-    selectedKeyRef.current = targetKey;
-    setSelectedKey(targetKey);
-    pendingScrollKeyRef.current = scrollToKey(targetKey) ? null : targetKey;
-  }, [targetKey, focusNonce, scrollToKey]);
-
-  const handleLayout = useCallback(
-    (key: string, x: number, y: number, w: number, h: number) => {
-      const prev = layoutsRef.current[key];
-      if (!prev || prev.x !== x || prev.y !== y || prev.w !== w || prev.h !== h) {
-        layoutsRef.current[key] = { x, y, w, h };
-        if (key === selectedKeyRef.current) setLayoutTick((t) => t + 1);
-      }
-      onRowLayout(key, y, h);
-      if (pendingScrollKeyRef.current === key && scrollToKey(key)) {
-        pendingScrollKeyRef.current = null;
-      }
-    },
-    [onRowLayout, scrollToKey],
-  );
-
-  const moveSelection = useCallback(
-    (delta: number) => {
-      const list = rowsRef.current;
-      if (list.length === 0) return;
-      const current = Math.max(0, list.findIndex((r) => r.key === selectedKeyRef.current));
-      const next = Math.min(list.length - 1, Math.max(0, current + delta));
-      const nextKey = list[next].key;
-      if (nextKey === selectedKeyRef.current) return;
-      selectedKeyRef.current = nextKey;
-      pendingScrollKeyRef.current = scrollToKey(nextKey) ? null : nextKey;
-      setSelectedKey(nextKey);
-    },
-    [scrollToKey],
-  );
-
-  useEffect(() => {
-    const nextCode = horizontal ? KEYCODE_DPAD_RIGHT : KEYCODE_DPAD_DOWN;
-    const prevCode = horizontal ? KEYCODE_DPAD_LEFT : KEYCODE_DPAD_UP;
-    const sub = DeviceEventEmitter.addListener('onKeyDown', (e: { keyCode?: number }) => {
-      if (!listFocusedRef.current || pausedRef.current) return;
-      if (e?.keyCode === nextCode) moveSelection(1);
-      else if (e?.keyCode === prevCode) moveSelection(-1);
-    });
-    return () => sub.remove();
-  }, [moveSelection, horizontal]);
-
-  const handleFocus = useCallback(() => {
-    listFocusedRef.current = true;
-    setListFocused(true);
-    const key = selectedKeyRef.current ?? rowsRef.current[0]?.key ?? null;
-    // Horizontal row: always back to the top. Vertical list: only when the
-    // cursor is on the first row (deeper rows keep their anchored scroll).
-    if (horizontal || key === rowsRef.current[0]?.key) onFocusListRef.current?.();
-    if (key) {
-      selectedKeyRef.current = key;
-      setSelectedKey(key);
-      pendingScrollKeyRef.current = scrollToKey(key) ? null : key;
-    }
-  }, [scrollToKey, horizontal]);
-
-  const handleBlur = useCallback(() => {
-    listFocusedRef.current = false;
-    setListFocused(false);
-  }, []);
-
-  const handlePress = useCallback(() => {
-    const row = rowsRef.current.find((r) => r.key === selectedKeyRef.current);
-    if (row) onPressRow(row);
-  }, [onPressRow]);
-
-  const hostRef = useCallback((el: View | null) => {
-    if (el) {
-      const handle = findNodeHandle(el);
-      setHostHandle((prev) => (prev === handle ? prev : handle));
-    } else {
-      listFocusedRef.current = false;
-      setListFocused(false);
-    }
-  }, []);
-
-  // Moving along the list is swallowed natively (the cursor moves instead).
-  // Horizontal episode row: Left/Right always point at the host itself, so
-  // at the first / last card the key is consumed and focus stays put --
-  // there is nothing beside those cards, and the default search would jump
-  // to the credits strip below. (Vertical source list: at either end the key
-  // keeps its default search.) Nothing is wired across the other axis:
-  // Up/Down fall through to the default search.
-  const hostLinks: { nextFocusUp?: number; nextFocusLeft?: number; nextFocusRight?: number } = {};
-  if (hostHandle != null) {
-    if (horizontal) {
-      hostLinks.nextFocusLeft = hostHandle;
-      hostLinks.nextFocusRight = hostHandle;
-    } else if (selectedIndex > 0) {
-      hostLinks.nextFocusUp = hostHandle;
-    }
-  }
-
-  const sel = effectiveKey ? layoutsRef.current[effectiveKey] : undefined;
-
-  const items = rows.map((row) => (
-    <EpisodeRow
-      key={`row-${row.key}-${row.index}`}
-      row={row}
-      selected={listFocused && row.key === effectiveKey}
-      resumePosition={row.isResumeTarget ? resumeHint?.position : undefined}
-      onLayout={handleLayout}
-    />
-  ));
-
-  if (horizontal) {
-    return (
-      <View onLayout={(e) => onWrapperLayout(e.nativeEvent.layout.y)}>
-        <ScrollView
-          ref={hScrollRef}
-          horizontal
-          // Off on purpose, like the page ScrollView: the cursor drives it.
-          scrollEnabled={false}
-          showsHorizontalScrollIndicator={false}
-          removeClippedSubviews={false}
-          // Cards run off the right edge of the screen (the page has 48 of
-          // horizontal padding), so the width is explicit.
-          style={{ width: windowWidth - 48, height: EPISODE_CARD_H + EPISODE_ROW_PAD_V * 2 }}
-          contentContainerStyle={styles.hRowContent}
-          onLayout={(e) => {
-            hViewportRef.current = e.nativeEvent.layout.width;
-            const pending = pendingScrollKeyRef.current;
-            if (pending && scrollToKey(pending)) pendingScrollKeyRef.current = null;
-          }}
-        >
-          {items}
-          <Pressable
-            key={hostKey}
-            ref={hostRef}
-            focusable
-            hasTVPreferredFocus={preferFocus}
-            onFocus={handleFocus}
-            onBlur={handleBlur}
-            onPress={handlePress}
-            {...(hostLinks as any)}
-            style={[
-              styles.listHost,
-              {
-                left: sel ? sel.x : EPISODE_ROW_PAD_H,
-                top: sel ? sel.y : EPISODE_ROW_PAD_V,
-                width: sel ? sel.w : EPISODE_CARD_W,
-                height: sel ? sel.h : EPISODE_CARD_H,
-              },
-            ]}
-          />
-        </ScrollView>
-      </View>
-    );
-  }
-
-  return (
-    <View onLayout={(e) => onWrapperLayout(e.nativeEvent.layout.y)}>
-      {items}
-      <Pressable
-        key={hostKey}
-        ref={hostRef}
-        focusable
-        hasTVPreferredFocus={preferFocus}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
-        onPress={handlePress}
-        {...(hostLinks as any)}
-        style={[
-          styles.listHost,
-          { left: 0, right: 0, top: sel ? sel.y : 0, height: sel ? sel.h : 48 },
-        ]}
-      />
-    </View>
-  );
-});
-
-// One director / cast member: round photo (initials when there is none),
-// name and role. Focusable only so D-pad Down from the episode row can reach
-// the section and scroll it into view.
-const CreditItem = React.memo(function CreditItem({
-  person,
-  onFocus,
-}: {
-  person: CreditPerson;
-  onFocus: () => void;
-}) {
-  const [photoFailed, setPhotoFailed] = useState(false);
-  const initials = person.name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase())
-    .join('');
-  return (
-    <TVFocusablePressable
-      scaleFocused={1.06}
-      focusedBorderColor="#8A5CF6"
-      borderRadius={14}
-      onFocus={onFocus}
-      style={styles.creditItem}
-    >
-      {() => (
-        <View style={styles.creditInner}>
-          {person.photo && !photoFailed ? (
-            <Image
-              source={{ uri: person.photo }}
-              style={styles.creditPhoto}
-              resizeMode="cover"
-              fadeDuration={0}
-              onError={() => setPhotoFailed(true)}
-            />
-          ) : (
-            <View style={[styles.creditPhoto, styles.creditPhotoFallback]}>
-              <Text style={styles.creditInitials}>{initials}</Text>
-            </View>
-          )}
-          <Text numberOfLines={2} style={styles.creditName}>
-            {person.name}
-          </Text>
-          {person.role ? (
-            <Text numberOfLines={1} style={styles.creditRole}>
-              {person.role}
-            </Text>
-          ) : null}
-        </View>
-      )}
-    </TVFocusablePressable>
-  );
-});
-
 interface ResumeHint {
   episodeLink?: string;
   // Stable "S{season}E{episode}" key -- see ContinueWatchingItem.episodeKey.
@@ -813,10 +325,6 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
   // Stable across the spinner <-> loaded-list swap since it only depends
   // on the (unchanged) siblings above it, not on the section's own height.
   const listSectionYRef = useRef(0);
-  // y-offset of each row within that section, by row key -- lets a return
-  // from the player scroll straight to the right row even though its
-  // position depends on how tall the rows above it turned out to be.
-  const rowLayoutsRef = useRef<Record<string, { y: number; h: number }>>({});
   // y of the rows' wrapper within the list section, and the page ScrollView's
   // viewport / content heights -- inputs to `scrollToEpisodeRow`.
   const episodeWrapperYRef = useRef(0);
@@ -1364,13 +872,6 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
       alive = false;
     };
   }, [tmdbIdentity?.tmdbId, tmdbIdentity?.mediaType]);
-
-  // Credits row: one horizontal strip (directors / creators, then
-  // cast). Its own scrolling is off; focusing a person scrolls it.
-  const { width: creditsWidth } = useWindowDimensions();
-  const creditsScrollRef = useRef<ScrollView | null>(null);
-  const creditsOffsetRef = useRef(0);
-  const creditLayoutsRef = useRef<Record<string, { x: number; w: number }>>({});
 
   const cinemetaCredits: TmdbCredits = useMemo(() => {
     const extras = (cinemetaMeta as any)?.app_extras;
@@ -1920,18 +1421,15 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
   }, [activeIndex]);
 
   // Instant, JS-driven page scroll that holds the cursor row at a fixed spot
-  // in the viewport. The page ScrollView's own scrolling is off, so this is the
-  // only thing that moves it while the list is being walked.
-  const scrollToEpisodeRow = useCallback((key: string): boolean => {
-    const layout = rowLayoutsRef.current[key];
+  // in the viewport for vertical source lists.
+  const scrollToEpisodeRow = useCallback((rowY: number, rowHeight: number) => {
     const viewportH = pageViewportHRef.current;
     const contentH = pageContentHRef.current;
-    if (!layout || !viewportH || !contentH) return false;
+    if (!viewportH || !contentH) return;
     const maxY = Math.max(0, contentH - viewportH);
-    const center = listSectionYRef.current + episodeWrapperYRef.current + layout.y + layout.h / 2;
+    const center = listSectionYRef.current + episodeWrapperYRef.current + rowY + rowHeight / 2;
     const y = Math.min(maxY, Math.max(0, center - viewportH * LIST_FOCUS_ANCHOR));
     scrollRef.current?.scrollTo({ x: 0, y, animated: false });
-    return true;
   }, []);
 
   horizontalListRef.current = Boolean(rows[0]?.isEpisode);
@@ -1945,25 +1443,6 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
   const scrollToCredits = useCallback(() => {
     scrollRef.current?.scrollTo({ x: 0, y: Math.max(creditsYRef.current - 24, 0), animated: false });
   }, []);
-
-  const focusCredit = useCallback(
-    (key: string) => {
-      scrollToCredits();
-      const l = creditLayoutsRef.current[key];
-      const viewport = creditsWidth - 48;
-      if (!l) return;
-      const margin = 24;
-      const offset = creditsOffsetRef.current;
-      let next = offset;
-      if (l.x - margin < offset) next = Math.max(0, l.x - margin);
-      else if (l.x + l.w + margin > offset + viewport) next = l.x + l.w + margin - viewport;
-      if (next !== offset) {
-        creditsOffsetRef.current = next;
-        creditsScrollRef.current?.scrollTo({ x: next, y: 0, animated: true });
-      }
-    },
-    [scrollToCredits, creditsWidth],
-  );
 
   // ---- Resume / Up next / Start card ------------------------------------------
   const resumeTarget = useMemo(() => {
@@ -2042,18 +1521,11 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
         return;
       }
       if (target.kind === 'row') {
-        const rowLayout = rowLayoutsRef.current[target.key];
-        const rowY = rowLayout === undefined ? undefined : episodeWrapperYRef.current + rowLayout.y;
-        // Row layouts arrive a frame or two after mount; wait for them,
-        // but never forever -- a scroll-less refocus is still better than
-        // nothing.
-        if (rowY === undefined && attempts < 15) {
-          attempts += 1;
-          timer = setTimeout(run, 100);
-          return;
+        const rowIdx = visibleRowsRef.current.findIndex((r) => r.key === target.key);
+        if (rowIdx >= 0) {
+          const y = Math.max(listSectionYRef.current + episodeWrapperYRef.current + rowIdx * 64 - RESTORE_SCROLL_MARGIN, 0);
+          scrollRef.current?.scrollTo({ x: 0, y, animated: false });
         }
-        const y = rowY === undefined ? 0 : Math.max(listSectionYRef.current + rowY - RESTORE_SCROLL_MARGIN, 0);
-        scrollRef.current?.scrollTo({ x: 0, y, animated: false });
       } else {
         scrollRef.current?.scrollTo({ x: 0, y: 0, animated: false });
       }
@@ -2169,12 +1641,66 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
     pendingResumeKeyRef.current = null;
     if (row) handleRowPress(row);
   }, [rows, episodesLoading, handleRowPress]);
-  const handleRowLayout = useCallback((key: string, y: number, h: number) => {
-    rowLayoutsRef.current[key] = { y, h };
-  }, []);
-  const handleWrapperLayout = useCallback((y: number) => {
-    episodeWrapperYRef.current = y;
-  }, []);
+  const nativeDetailRows: VegaDetailRowPayload[] = useMemo(
+    () =>
+      visibleRows.map((r) => {
+        const pos = r.isResumeTarget ? resumeHint?.position : undefined;
+        const resumeLabel =
+          pos && pos > 0
+            ? `Resume ${Math.floor(pos / 60)}:${String(Math.floor(pos % 60)).padStart(2, '0')}`
+            : undefined;
+        return {
+          key: r.key,
+          index: r.index,
+          isEpisode: r.isEpisode,
+          title: r.title,
+          cardTitle: r.cardTitle,
+          thumb: r.thumb,
+          overview: r.overview,
+          releaseDate: r.releaseDate,
+          sizeLabel: r.sizeLabel,
+          episodeNumber: r.episodeNumber,
+          runtimeLabel: r.runtimeLabel,
+          ratingLabel: r.ratingLabel,
+          ratingSource: r.ratingSource,
+          isResumeTarget: r.isResumeTarget,
+          resumeLabel,
+        };
+      }),
+    [visibleRows, resumeHint?.position],
+  );
+
+  const handleNativeEpisodeFocused = useCallback(
+    (ev: VegaEpisodeEvent) => {
+      const list = visibleRowsRef.current;
+      const row = list[ev.index];
+      if (!row) return;
+      if (horizontalListRef.current || ev.index === 0) {
+        scrollPageToTop();
+      } else {
+        scrollToEpisodeRow(ev.rowY, ev.rowHeight);
+      }
+      handleCursorRow(row, list[ev.index + 1]);
+    },
+    [scrollPageToTop, scrollToEpisodeRow, handleCursorRow],
+  );
+
+  const handleNativeEpisodePress = useCallback(
+    (ev: VegaEpisodeEvent) => {
+      const row = visibleRowsRef.current[ev.index];
+      if (row) handleRowPress(row);
+    },
+    [handleRowPress],
+  );
+
+  const handleNativeEpisodeFocusChange = useCallback(
+    (focused: boolean) => {
+      if (focused && horizontalListRef.current) {
+        scrollPageToTop();
+      }
+    },
+    [scrollPageToTop],
+  );
   // Which row (if any) takes focus when the list mounts or is refocused.
   // After the viewer picks a block themselves, focus stays on the chips
   // instead of jumping to the resume row if it lives in that block.
@@ -2505,19 +2031,17 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
                   })}
                 </ScrollView>
               )}
-              <EpisodeList
-                rows={visibleRows}
-                targetKey={episodeTargetKey}
-                focusNonce={episodeFocusNonce}
-                paused={seasonPickerVisible || serverPicker !== null}
-                resumeHint={resumeHint}
-                onPressRow={handleRowPress}
-                onRowLayout={handleRowLayout}
-                onWrapperLayout={handleWrapperLayout}
-                scrollToRow={scrollToEpisodeRow}
-                onFocusList={scrollPageToTop}
-                onCursorRow={handleCursorRow}
-              />
+              <View onLayout={(e) => { episodeWrapperYRef.current = e.nativeEvent.layout.y; }}>
+                <VegaEpisodeList
+                  rows={nativeDetailRows}
+                  targetKey={episodeTargetKey}
+                  focusNonce={episodeFocusNonce}
+                  paused={seasonPickerVisible || serverPicker !== null}
+                  onItemFocused={handleNativeEpisodeFocused}
+                  onItemPress={handleNativeEpisodePress}
+                  onFocusChange={handleNativeEpisodeFocusChange}
+                />
+              </View>
             </View>
           ) : (
             <View style={styles.playActionSection}>
@@ -2574,42 +2098,21 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
                   : parts[0];
               })()}
             </Text>
-            <ScrollView
-              ref={creditsScrollRef}
-              horizontal
-              scrollEnabled={false}
-              showsHorizontalScrollIndicator={false}
-              removeClippedSubviews={false}
-              style={{ width: creditsWidth - 48, height: CREDIT_ROW_H }}
-              contentContainerStyle={styles.creditsRow}
-            >
-              {credits.directors.map((p) => ({ p, key: `dir-${p.id ?? p.name}` })).map(({ p, key }) => (
-                <View
-                  key={key}
-                  onLayout={(e) => {
-                    creditLayoutsRef.current[key] = { x: e.nativeEvent.layout.x, w: e.nativeEvent.layout.width };
-                  }}
-                >
-                  <CreditItem person={p} onFocus={() => focusCredit(key)} />
-                </View>
-              ))}
-              {credits.directors.length > 0 && credits.cast.length > 0 ? (
-                <View style={styles.creditsDivider} />
-              ) : null}
-              {credits.cast.map((p) => {
-                const key = `cast-${p.id ?? p.name}`;
-                return (
-                  <View
-                    key={key}
-                    onLayout={(e) => {
-                      creditLayoutsRef.current[key] = { x: e.nativeEvent.layout.x, w: e.nativeEvent.layout.width };
-                    }}
-                  >
-                    <CreditItem person={p} onFocus={() => focusCredit(key)} />
-                  </View>
-                );
-              })}
-            </ScrollView>
+            <VegaCreditsRow
+              directors={credits.directors.map((p) => ({
+                name: p.name,
+                role: p.role,
+                photo: p.photo,
+              }))}
+              cast={credits.cast.map((p) => ({
+                name: p.name,
+                role: p.role,
+                photo: p.photo,
+              }))}
+              onFocusChange={(focused) => {
+                if (focused) scrollToCredits();
+              }}
+            />
           </View>
         )}
 
@@ -3218,305 +2721,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     flexShrink: 1,
   },
-  // Horizontal episode cards.
-  hRowContent: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingVertical: EPISODE_ROW_PAD_V,
-    paddingHorizontal: EPISODE_ROW_PAD_H,
-  },
-  hCard: {
-    width: EPISODE_CARD_W,
-    height: EPISODE_CARD_H,
-    marginRight: EPISODE_CARD_GAP,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    backgroundColor: '#16161E',
-    overflow: 'hidden',
-  },
-  hCardSelected: {
-    borderColor: '#8A5CF6',
-    transform: [{ scale: 1.03 }],
-  },
-  hCardImage: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: EPISODE_CARD_W,
-    height: EPISODE_CARD_H,
-  },
-  hCardScrim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: EPISODE_CARD_W,
-    height: EPISODE_CARD_H,
-  },
-  hCardBody: {
-    position: 'absolute',
-    left: 0,
-    bottom: 0,
-    width: EPISODE_CARD_W - 4,
-    paddingHorizontal: 12,
-    paddingBottom: 10,
-  },
-  hBadge: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-    borderRadius: 5,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    marginBottom: 4,
-  },
-  hBadgeText: {
-    color: '#E5E7EB',
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1,
-  },
-  hTitle: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 3,
-  },
-  hOverview: {
-    color: '#E5E7EB',
-    fontSize: 11,
-    lineHeight: 15,
-    marginBottom: 6,
-  },
-  hMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  hMetaItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  hMetaSpacer: {
-    flex: 1,
-  },
-  hMetaText: {
-    color: '#D1D5DB',
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  hRatingTag: {
-    backgroundColor: '#F5C518',
-    borderRadius: 3,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-  },
-  hRatingTagText: {
-    color: '#000000',
-    fontSize: 9,
-    fontWeight: '900',
-  },
-  hRatingValue: {
-    color: '#F5C518',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  hResumeBadge: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '700',
-    backgroundColor: 'rgba(138, 92, 246, 0.85)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 5,
-    overflow: 'hidden',
-  },
-  // Director / cast.
   creditsSection: {
     marginTop: 4,
-  },
-  creditsRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingVertical: 8,
-    paddingHorizontal: 4,
-  },
-  creditsDivider: {
-    width: 1,
-    height: CREDIT_PHOTO,
-    marginHorizontal: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
-  },
-  creditItem: {
-    width: CREDIT_PHOTO + 24,
-    padding: 4,
-    marginRight: 4,
-  },
-  creditInner: {
-    alignItems: 'center',
-  },
-  creditPhoto: {
-    width: CREDIT_PHOTO,
-    height: CREDIT_PHOTO,
-    borderRadius: CREDIT_PHOTO / 2,
-    backgroundColor: '#1A1A22',
-  },
-  creditPhotoFallback: {
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  creditInitials: {
-    color: '#9CA3AF',
-    fontSize: 26,
-    fontWeight: '700',
-  },
-  // Dark hue behind names / roles so they stay readable over the backdrop.
-  creditName: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-    textAlign: 'center',
-    marginTop: 6,
-    maxWidth: CREDIT_PHOTO + 16,
-    backgroundColor: 'rgba(0, 0, 0, 0.62)',
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    overflow: 'hidden',
-    textShadowColor: 'rgba(0, 0, 0, 0.95)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
-  },
-  creditRole: {
-    color: '#E5E7EB',
-    fontSize: 10,
-    textAlign: 'center',
-    marginTop: 3,
-    maxWidth: CREDIT_PHOTO + 16,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    borderRadius: 5,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    overflow: 'hidden',
-  },
-  // Episode card -- values match the Discover episode card.
-  episodeCard: {
-    backgroundColor: 'rgba(22, 22, 30, 0.6)',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: 8,
-    width: '100%',
-    marginBottom: 10,
-  },
-  // Non-episode row (a server/quality for one movie).
-  sourceRow: {
-    backgroundColor: 'rgba(22, 22, 30, 0.6)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.06)',
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    marginBottom: 10,
-  },
-  rowFrame: {
-    borderWidth: 2,
-    borderColor: 'transparent',
-  },
-  rowSelected: {
-    borderColor: '#8A5CF6',
-    transform: [{ scale: 1.02 }],
-  },
-  listHost: {
-    position: 'absolute',
-    backgroundColor: 'transparent',
-  },
-  episodeInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  playCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  playCircleFocused: {
-    backgroundColor: '#8A5CF6',
-  },
-  episodeThumbWrap: {
-    width: 120,
-    height: 68,
-    borderRadius: 6,
-    overflow: 'hidden',
-    backgroundColor: '#1A1A22',
-    marginRight: 4,
-  },
-  episodeThumb: {
-    width: '100%',
-    height: '100%',
-  },
-  episodeThumbPlayOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.25)',
-  },
-  episodeTextWrap: {
-    flex: 1,
-  },
-  episodeText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  sourceText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  episodeReleaseText: {
-    color: '#8A5CF6',
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 2,
-  },
-  episodeOverviewText: {
-    color: '#9CA3AF',
-    fontSize: 11,
-    marginTop: 2,
-  },
-  sizeBadge: {
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 4,
-    marginLeft: 8,
-  },
-  sizeBadgeText: {
-    color: '#D1D5DB',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  resumeBadge: {
-    color: '#A78BFA',
-    fontSize: 12,
-    fontWeight: '700',
-    backgroundColor: 'rgba(138, 92, 246, 0.18)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 4,
-    marginLeft: 8,
   },
   playActionSection: {
     marginTop: 8,

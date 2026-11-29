@@ -97,6 +97,7 @@ function withCustomNativeModules(config) {
       'ImageAccentPackage()',
       'CookieManagerPackage()',
       'VegaBrowsePackage()',
+      'VegaDetailsPackage()',
     ];
 
     for (const pkg of packagesToAdd) {
