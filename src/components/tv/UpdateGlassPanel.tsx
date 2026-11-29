@@ -133,13 +133,21 @@ const UpdateGlassPanel = () => {
     pri?: number;
     cancel?: number;
   }>({});
-  const bindHandle = useCallback(
-    (slot: 'sec' | 'pri' | 'cancel') => (node: View | null) => {
-      const h = node ? findNodeHandle(node) ?? undefined : undefined;
+  const setSlotHandle = useCallback(
+    (slot: 'sec' | 'pri' | 'cancel', node: View | null) => {
+      if (!node) return;
+      const h = findNodeHandle(node) ?? undefined;
       setHandles(prev => (prev[slot] === h ? prev : {...prev, [slot]: h}));
     },
     [],
   );
+  const bindSecRef = useCallback((node: View | null) => setSlotHandle('sec', node), [setSlotHandle]);
+  const bindPriRef = useCallback((node: View | null) => setSlotHandle('pri', node), [setSlotHandle]);
+  const bindCancelRef = useCallback((node: View | null) => setSlotHandle('cancel', node), [setSlotHandle]);
+
+  useEffect(() => {
+    if (!panel) setHandles({});
+  }, [panel]);
 
   // Fill width follows progress smoothly between the native 250 ms ticks.
   const fill = useRef(new Animated.Value(0)).current;
@@ -281,7 +289,7 @@ const UpdateGlassPanel = () => {
           <View style={styles.actions}>
             {downloading ? (
               <GlassButton
-                buttonRef={bindHandle('cancel')}
+                buttonRef={bindCancelRef}
                 label="Cancel"
                 icon="close"
                 preferred
@@ -294,7 +302,7 @@ const UpdateGlassPanel = () => {
             ) : ready ? (
               <>
                 <GlassButton
-                  buttonRef={bindHandle('sec')}
+                  buttonRef={bindSecRef}
                   label="Close"
                   icon="close"
                   nextFocusLeft={handles.sec}
@@ -304,7 +312,7 @@ const UpdateGlassPanel = () => {
                   onPress={dismiss}
                 />
                 <GlassButton
-                  buttonRef={bindHandle('pri')}
+                  buttonRef={bindPriRef}
                   label="Install"
                   icon="package-variant-closed"
                   primary
@@ -321,7 +329,7 @@ const UpdateGlassPanel = () => {
             ) : failed ? (
               <>
                 <GlassButton
-                  buttonRef={bindHandle('sec')}
+                  buttonRef={bindSecRef}
                   label="Close"
                   icon="close"
                   nextFocusLeft={handles.sec}
@@ -331,7 +339,7 @@ const UpdateGlassPanel = () => {
                   onPress={dismiss}
                 />
                 <GlassButton
-                  buttonRef={bindHandle('pri')}
+                  buttonRef={bindPriRef}
                   label="Retry"
                   icon="refresh"
                   primary
@@ -346,7 +354,7 @@ const UpdateGlassPanel = () => {
             ) : (
               <>
                 <GlassButton
-                  buttonRef={bindHandle('sec')}
+                  buttonRef={bindSecRef}
                   label="Later"
                   icon="clock-outline"
                   nextFocusLeft={handles.sec}
@@ -356,7 +364,7 @@ const UpdateGlassPanel = () => {
                   onPress={dismiss}
                 />
                 <GlassButton
-                  buttonRef={bindHandle('pri')}
+                  buttonRef={bindPriRef}
                   label="Update now"
                   icon="download"
                   primary

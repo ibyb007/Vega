@@ -12,8 +12,9 @@ export const CINEMETA_MANIFEST_URL = 'https://v3-cinemeta.strem.io/manifest.json
 export enum StremioCatalogKeys {
   MANIFESTS = 'stremioCatalogManifests',
   HIDDEN_CATALOGS = 'stremioHiddenCatalogs',
-  // One-time migration marker: Nuvio added, Cinemeta switched off by default.
+  // One-time migration markers for default catalog states.
   DEFAULTS_V2 = 'stremioCatalogDefaultsV2',
+  DEFAULTS_V3 = 'stremioCatalogDefaultsV3',
 }
 
 export interface StremioManifestEntry {
@@ -30,18 +31,18 @@ export interface HiddenCatalogEntry {
   manifestName: string;
 }
 
-// Nuvio is on out of the box; Cinemeta is listed but off (turn it on from the
+// Cinemeta is on out of the box; Nuvio is listed but off (turn it on from the
 // Catalogs dialog in Discover).
 const DEFAULT_MANIFESTS: StremioManifestEntry[] = [
   {
-    url: NUVIO_CATALOG_MANIFEST_URL,
-    name: 'Nuvio',
+    url: CINEMETA_MANIFEST_URL,
+    name: 'Cinemeta',
     addedAt: 0,
     enabled: true,
   },
   {
-    url: CINEMETA_MANIFEST_URL,
-    name: 'Cinemeta',
+    url: NUVIO_CATALOG_MANIFEST_URL,
+    name: 'Nuvio',
     addedAt: 0,
     enabled: false,
   },
@@ -53,8 +54,8 @@ const DEFAULT_MANIFESTS: StremioManifestEntry[] = [
  */
 export class StremioCatalogStorage {
   /**
-   * Get the list of manifests the user has added, seeding with Cinemeta
-   * on first run so the Discover tab isn't empty out of the box.
+   * Get the list of manifests the user has added, seeding with Cinemeta (on)
+   * and Nuvio (off) on first run so the Discover tab isn't empty out of the box.
    */
   getManifests(): StremioManifestEntry[] {
     const saved = mainStorage.getObject<StremioManifestEntry[]>(
@@ -63,26 +64,32 @@ export class StremioCatalogStorage {
     if (!saved || saved.length === 0) {
       this.setManifests(DEFAULT_MANIFESTS);
       mainStorage.setBool(StremioCatalogKeys.DEFAULTS_V2, true);
+      mainStorage.setBool(StremioCatalogKeys.DEFAULTS_V3, true);
       return DEFAULT_MANIFESTS;
     }
     return this.migrateDefaults(saved);
   }
 
   /**
-   * Existing installs only have Cinemeta (on). Once: add Nuvio (on) at the
-   * front and switch Cinemeta off. Anything the user added is left alone, and
-   * after this the toggles are entirely theirs.
+   * Once: switch Cinemeta on and Nuvio off by default. Anything custom the user
+   * added is left alone, and after this the toggles are entirely theirs.
    */
   private migrateDefaults(saved: StremioManifestEntry[]): StremioManifestEntry[] {
-    if (mainStorage.getBool(StremioCatalogKeys.DEFAULTS_V2)) return saved;
-    let next = saved.map(m =>
-      m.url === CINEMETA_MANIFEST_URL ? {...m, enabled: false} : m,
-    );
-    if (!next.some(m => m.url === NUVIO_CATALOG_MANIFEST_URL)) {
+    if (mainStorage.getBool(StremioCatalogKeys.DEFAULTS_V3)) return saved;
+    let next = saved.map(m => {
+      if (m.url === CINEMETA_MANIFEST_URL) return {...m, enabled: true};
+      if (m.url === NUVIO_CATALOG_MANIFEST_URL) return {...m, enabled: false};
+      return m;
+    });
+    if (!next.some(m => m.url === CINEMETA_MANIFEST_URL)) {
       next = [DEFAULT_MANIFESTS[0], ...next];
+    }
+    if (!next.some(m => m.url === NUVIO_CATALOG_MANIFEST_URL)) {
+      next = [...next, DEFAULT_MANIFESTS[1]];
     }
     this.setManifests(next);
     mainStorage.setBool(StremioCatalogKeys.DEFAULTS_V2, true);
+    mainStorage.setBool(StremioCatalogKeys.DEFAULTS_V3, true);
     return next;
   }
 

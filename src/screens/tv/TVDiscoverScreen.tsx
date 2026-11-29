@@ -839,17 +839,22 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
     list?: number;
     done?: number;
   }>({});
-  const bindModalHandle = useCallback(
-    (slot: 'input' | 'add' | 'list' | 'done') => (node: any) => {
+  const setSlotHandle = useCallback(
+    (slot: 'input' | 'add' | 'list' | 'done', node: any) => {
       if (slot === 'input') addInputNodeRef.current = node;
       else if (slot === 'add') addBtnNodeRef.current = node;
       else if (slot === 'list') modalListHostNodeRef.current = node;
       else doneBtnNodeRef.current = node;
-      const h = node ? findNodeHandle(node) ?? undefined : undefined;
+      if (!node) return;
+      const h = findNodeHandle(node) ?? undefined;
       setModalHandles((prev) => (prev[slot] === h ? prev : { ...prev, [slot]: h }));
     },
     [],
   );
+  const bindInputRef = useCallback((node: any) => setSlotHandle('input', node), [setSlotHandle]);
+  const bindAddRef = useCallback((node: any) => setSlotHandle('add', node), [setSlotHandle]);
+  const bindListRef = useCallback((node: any) => setSlotHandle('list', node), [setSlotHandle]);
+  const bindDoneRef = useCallback((node: any) => setSlotHandle('done', node), [setSlotHandle]);
 
   const scrollModalRowIntoView = useCallback((top: number, h: number) => {
     const viewH = sourcesListHRef.current || 260;
@@ -2641,7 +2646,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
 
             <View style={styles.addRow}>
               <TextInput
-                ref={bindModalHandle('input')}
+                ref={bindInputRef}
                 value={manifestInput}
                 onChangeText={setManifestInput}
                 placeholder="https://.../manifest.json"
@@ -2660,7 +2665,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
                 } as any)}
               />
               <TVFocusablePressable
-                ref={bindModalHandle('add')}
+                ref={bindAddRef}
                 nextFocusUp={modalHandles.add}
                 nextFocusRight={modalHandles.add}
                 nextFocusLeft={modalHandles.input ?? modalHandles.add}
@@ -2685,7 +2690,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
             {addError && <Text style={styles.addErrorText}>{addError}</Text>}
 
             <Pressable
-              ref={bindModalHandle('list')}
+              ref={bindListRef}
               focusable={modalRows.length > 0}
               hasTVPreferredFocus={modalRows.length > 0}
               onFocus={() => {
@@ -2890,7 +2895,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
             </Pressable>
 
             <TVFocusablePressable
-              ref={bindModalHandle('done')}
+              ref={bindDoneRef}
               hasTVPreferredFocus={modalRows.length === 0}
               nextFocusLeft={modalHandles.done}
               nextFocusRight={modalHandles.done}
