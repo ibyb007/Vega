@@ -66,7 +66,7 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
 
     private val rowHeightPx = dp(235f)
     private val cardGapPx = dp(14f)
-    private val rowPaddingLeftPx = dp(12f)
+    private val rowPaddingLeftPx = dp(20f)
     private val rowPaddingRightPx = dp(60f)
     private val rowPaddingVerticalPx = dp(10f)
     private val revealMarginPx = dp(36f)
@@ -80,7 +80,7 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
     private val verticalLayoutManager = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
     private val verticalRecycler = RecyclerView(context).apply {
         layoutManager = verticalLayoutManager
-        clipChildren = false
+        clipChildren = true
         clipToPadding = false
         isFocusable = false
         isFocusableInTouchMode = false
@@ -120,8 +120,9 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
         isFocusable = true
         isFocusableInTouchMode = false
         descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        clipChildren = false
-        clipToPadding = false
+        clipChildren = true
+        clipToPadding = true
+        clipToOutline = true
         verticalRecycler.adapter = rowsAdapter
         addView(verticalRecycler)
     }
@@ -578,6 +579,8 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
+                leftMargin = rowPaddingLeftPx
+                rightMargin = dp(24f)
                 bottomMargin = dp(6f)
             }
             addView(
@@ -635,7 +638,6 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                leftMargin = -rowPaddingLeftPx
                 topMargin = -rowPaddingVerticalPx
                 bottomMargin = -rowPaddingVerticalPx
             }

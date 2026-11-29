@@ -958,20 +958,22 @@ export const TVHomeScreen: React.FC<TVHomeScreenProps> = ({
         <HeroHost ref={heroHostRef} />
       </View>
 
-      <VegaBrowse
-        ref={bindBrowseRef}
-        rows={nativeBrowseRows}
-        selectedRowKey={lastFocusedRowKey ?? undefined}
-        selectedCol={lastFocusedCol}
-        allowExitUp={false}
-        hasTVPreferredFocus={!itemToDelete}
-        onItemFocused={handleBrowseItemFocused}
-        onItemPress={handleBrowseItemPress}
-        onItemLongPress={handleBrowseItemLongPress}
-        onNeedMore={handleBrowseNeedMore}
-        onBrowseFocusChange={handleBrowseFocusChange}
-        style={[styles.stageViewport, styles.slidingRowsContainer]}
-      />
+      <View style={styles.stageViewport}>
+        <VegaBrowse
+          ref={bindBrowseRef}
+          rows={nativeBrowseRows}
+          selectedRowKey={lastFocusedRowKey ?? undefined}
+          selectedCol={lastFocusedCol}
+          allowExitUp={false}
+          hasTVPreferredFocus={!itemToDelete}
+          onItemFocused={handleBrowseItemFocused}
+          onItemPress={handleBrowseItemPress}
+          onItemLongPress={handleBrowseItemLongPress}
+          onNeedMore={handleBrowseNeedMore}
+          onBrowseFocusChange={handleBrowseFocusChange}
+          style={styles.slidingRowsContainer}
+        />
+      </View>
 
       <Modal
         visible={Boolean(itemToDelete)}
@@ -1102,12 +1104,7 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   slidingRowsContainer: {
-    // Trimmed from 84 -- the shared viewport wrapper in App.tsx already
-    // reserves the rail's collapsed width (72dp) via paddingLeft, so this
-    // only needs to be a small breathing margin on top of that, not a
-    // near-duplicate of the rail's own width.
-    paddingLeft: 20,
-    paddingTop: 0,
+    flex: 1,
   },
   centerLoading: {
     flex: 1,

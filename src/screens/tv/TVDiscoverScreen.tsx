@@ -2450,21 +2450,23 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
           </Text>
         </View>
       ) : (
-        <VegaBrowse
-          key={browseHostKey}
-          ref={browseHostRef}
-          rows={nativeBrowseRows}
-          selectedRowKey={cursorPosRef.current.rowKey ?? undefined}
-          selectedCol={cursorPosRef.current.col}
-          allowExitUp={true}
-          nextFocusUpTag={manageBtnHandle ?? -1}
-          hasTVPreferredFocus={browseHostPreferFocus}
-          onItemFocused={handleNativeItemFocused}
-          onItemPress={handleNativeItemPress}
-          onNeedMore={handleNativeNeedMore}
-          onBrowseFocusChange={handleNativeBrowseFocusChange}
-          style={[styles.stageViewport, styles.slidingRows]}
-        />
+        <View style={styles.stageViewport}>
+          <VegaBrowse
+            key={browseHostKey}
+            ref={browseHostRef}
+            rows={nativeBrowseRows}
+            selectedRowKey={cursorPosRef.current.rowKey ?? undefined}
+            selectedCol={cursorPosRef.current.col}
+            allowExitUp={true}
+            nextFocusUpTag={manageBtnHandle ?? -1}
+            hasTVPreferredFocus={browseHostPreferFocus}
+            onItemFocused={handleNativeItemFocused}
+            onItemPress={handleNativeItemPress}
+            onNeedMore={handleNativeNeedMore}
+            onBrowseFocusChange={handleNativeBrowseFocusChange}
+            style={styles.slidingRows}
+          />
+        </View>
       )}
 
       {/* The only control on this screen besides the rows. */}
@@ -2812,7 +2814,7 @@ export const styles = StyleSheet.create({
     zIndex: 2,
   },
   slidingRows: {
-    paddingLeft: CONTAINER_PADDING_LEFT,
+    flex: 1,
   },
   catalogsBtnWrap: {
     position: 'absolute',

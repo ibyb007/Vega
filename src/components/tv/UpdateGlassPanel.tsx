@@ -9,10 +9,10 @@ import {
   findNodeHandle,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
-import {BlurView} from 'expo-blur';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import {TVFocusablePressable} from './TVFocusablePressable';
 import useUpdatePanelStore from '../../lib/zustand/updatePanelStore';
+import {NATIVE_RAIL_COLLAPSED_WIDTH} from '../../lib/native/NavRail';
 import {
   cancelUpdateDownload,
   installDownloadedUpdate,
@@ -47,9 +47,9 @@ const toPlainNotes = (notes?: string): string => {
     .trim();
 };
 
-// Glass look (tvBuddy playlist menu): dark tint over a strong blur.
-const GLASS_FILL_OPACITY = 0.38;
-const GLASS_BLUR = 95;
+// Glass look (tvBuddy / LiveGlassCard style): translucent dark glass over
+// the live screen without native BlurView, which blanks underlying views on TV.
+const GLASS_FILL_OPACITY = 0.82;
 const ACCENT = '138,92,246';
 
 const formatBytes = (n: number): string => {
@@ -93,7 +93,7 @@ const GlassButton = ({
     hasTVPreferredFocus={preferred}
     scaleFocused={1.05}
     focusedBorderColor="#FFFFFF"
-    borderRadius={20}
+    borderRadius={16}
     nextFocusLeft={nextFocusLeft}
     nextFocusRight={nextFocusRight}
     nextFocusUp={nextFocusUp}
@@ -107,7 +107,7 @@ const GlassButton = ({
           primary && styles.btnInnerPrimary,
           focused && (primary ? styles.btnInnerPrimaryFocused : styles.btnInnerFocused),
         ]}>
-        <MaterialCommunityIcons name={icon as any} size={20} color="#FFFFFF" />
+        <MaterialCommunityIcons name={icon as any} size={18} color="#FFFFFF" />
         <Text style={styles.btnText}>{label}</Text>
       </View>
     )}
@@ -208,18 +208,9 @@ const UpdateGlassPanel = () => {
   return (
     <View style={styles.scrim}>
       <View style={styles.glass}>
-        {/* Strong blur under a dark ~38% fill (rendered in-window so BlurView
-            captures and blurs the live screen behind it). */}
-        <BlurView
-          intensity={GLASS_BLUR}
-          tint="dark"
-          experimentalBlurMethod="dimezisBlurView"
-          style={StyleSheet.absoluteFill}
-        />
-        <View pointerEvents="none" style={styles.tint} />
         <LinearGradient
           pointerEvents="none"
-          colors={['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.02)', 'rgba(255,255,255,0.05)']}
+          colors={['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.03)', 'rgba(255,255,255,0.08)']}
           start={{x: 0, y: 0}}
           end={{x: 1, y: 1}}
           style={StyleSheet.absoluteFill}
@@ -248,7 +239,7 @@ const UpdateGlassPanel = () => {
                     ? 'check-circle-outline'
                     : 'cloud-download-outline'
                 }
-                size={28}
+                size={22}
                 color="#FFFFFF"
               />
             </View>
@@ -280,7 +271,7 @@ const UpdateGlassPanel = () => {
 
           {notes && !downloading ? (
             <View style={styles.notes}>
-              <Text numberOfLines={8} style={styles.notesText}>
+              <Text numberOfLines={4} style={styles.notesText}>
                 {notes}
               </Text>
             </View>
@@ -387,27 +378,26 @@ const styles = StyleSheet.create({
   scrim: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 9999,
-    elevation: 99,
-    backgroundColor: 'rgba(0, 0, 0, 0.28)',
+    elevation: 24,
+    backgroundColor: 'rgba(0, 0, 0, 0.25)',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'flex-start',
+    paddingTop: 18,
+    paddingLeft: NATIVE_RAIL_COLLAPSED_WIDTH,
   },
   glass: {
-    width: 640,
+    width: 660,
     maxWidth: '88%',
-    borderRadius: 28,
+    borderRadius: 22,
     overflow: 'hidden',
-    padding: 28,
-    backgroundColor: 'transparent',
-  },
-  tint: {
-    ...StyleSheet.absoluteFillObject,
+    paddingHorizontal: 22,
+    paddingVertical: 16,
     backgroundColor: `rgba(14, 18, 28, ${GLASS_FILL_OPACITY})`,
   },
   divider: {
     height: 1,
-    backgroundColor: 'rgba(255,255,255,0.22)',
-    marginBottom: 14,
+    backgroundColor: 'rgba(255,255,255,0.20)',
+    marginBottom: 10,
   },
   fillClip: {
     position: 'absolute',
@@ -426,83 +416,83 @@ const styles = StyleSheet.create({
   },
   rim: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 28,
+    borderRadius: 22,
     borderWidth: 1.5,
     borderColor: 'rgba(255,255,255,0.28)',
   },
-  header: {flexDirection: 'row', alignItems: 'center', marginBottom: 18},
+  header: {flexDirection: 'row', alignItems: 'center', marginBottom: 10},
   iconBubble: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(255, 255, 255, 0.14)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.32)',
-    marginRight: 16,
+    marginRight: 12,
   },
   headerText: {flex: 1},
   title: {
     color: '#FFFFFF',
-    fontSize: 26,
+    fontSize: 21,
     fontWeight: '800',
     textShadowColor: 'rgba(0,0,0,0.35)',
     textShadowRadius: 6,
   },
-  versionRow: {flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4},
-  versionOld: {color: '#E5E7EB', fontSize: 15, fontWeight: '600'},
-  versionNew: {color: '#FFFFFF', fontSize: 15, fontWeight: '800'},
+  versionRow: {flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2},
+  versionOld: {color: '#E5E7EB', fontSize: 13, fontWeight: '600'},
+  versionNew: {color: '#FFFFFF', fontSize: 13, fontWeight: '800'},
   tag: {
     backgroundColor: 'rgba(250, 204, 21, 0.22)',
     borderColor: 'rgba(250, 204, 21, 0.55)',
     borderWidth: 1,
-    borderRadius: 6,
-    paddingHorizontal: 7,
+    borderRadius: 5,
+    paddingHorizontal: 6,
     paddingVertical: 1,
     marginLeft: 4,
   },
-  tagText: {color: '#FDE68A', fontSize: 11, fontWeight: '800', letterSpacing: 0.6},
-  statusBlock: {marginBottom: 4},
+  tagText: {color: '#FDE68A', fontSize: 10, fontWeight: '800', letterSpacing: 0.6},
+  statusBlock: {marginBottom: 0},
   statusLine: {
     color: '#FFFFFF',
-    fontSize: 18,
+    fontSize: 15,
     fontWeight: '700',
     textShadowColor: 'rgba(0,0,0,0.35)',
     textShadowRadius: 6,
   },
-  detailLine: {color: '#E5E7EB', fontSize: 14, marginTop: 4},
+  detailLine: {color: '#E5E7EB', fontSize: 12, marginTop: 2},
   detailError: {color: '#FCA5A5'},
   notes: {
-    marginTop: 12,
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    marginTop: 8,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     backgroundColor: 'rgba(255,255,255,0.08)',
   },
   notesText: {
     color: '#F3F4F6',
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 12,
+    lineHeight: 17,
     textShadowColor: 'rgba(0,0,0,0.3)',
     textShadowRadius: 4,
   },
   actions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
-    gap: 14,
-    marginTop: 22,
+    gap: 12,
+    marginTop: 12,
   },
-  btn: {overflow: 'hidden', minWidth: 140},
-  btnPrimary: {minWidth: 170},
+  btn: {overflow: 'hidden', minWidth: 124},
+  btnPrimary: {minWidth: 154},
   btnInner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 13,
-    paddingHorizontal: 24,
-    borderRadius: 20,
+    gap: 7,
+    paddingVertical: 9,
+    paddingHorizontal: 18,
+    borderRadius: 16,
     overflow: 'hidden',
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
@@ -511,7 +501,7 @@ const styles = StyleSheet.create({
     backgroundColor: `rgba(${ACCENT},0.30)`,
   },
   btnInnerPrimaryFocused: {backgroundColor: `rgba(${ACCENT},0.55)`},
-  btnText: {color: '#FFFFFF', fontSize: 16, fontWeight: '800'},
+  btnText: {color: '#FFFFFF', fontSize: 14, fontWeight: '800'},
 });
 
 export default UpdateGlassPanel;
