@@ -109,29 +109,7 @@ const withLauncherStyles = config =>
     return stylesConfig;
   });
 
-const bootThemeMethod = `  private fun getBootTheme(): Int {
-    val launchedAlias = intent?.component?.className?.substringAfterLast('.')
-    val selectedIcon = when (launchedAlias) {
-      "LauncherWhite" -> "white"
-      "LauncherTomato" -> "tomato"
-      "LauncherGray" -> "gray"
-      "LauncherBlue" -> "blue"
-      "LauncherLavender" -> "lavender"
-      else -> getSharedPreferences("vega_launcher", MODE_PRIVATE)
-        .getString("icon", "white")
-    }
-    return when (selectedIcon) {
-      "tomato" -> R.style.BootTheme_Tomato
-      "gray" -> R.style.BootTheme_Gray
-      "blue" -> R.style.BootTheme_Blue
-      "lavender" -> R.style.BootTheme_Lavender
-      else -> R.style.BootTheme_White
-    }
-  }
-
-`;
-
-const bootSplashInitialization = `val bootTheme = getBootTheme()
+const bootSplashInitialization = `val bootTheme = LauncherIconModule.getBootTheme(this)
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
       splashScreen.setSplashScreenTheme(bootTheme)
     }
@@ -140,14 +118,8 @@ const bootSplashInitialization = `val bootTheme = getBootTheme()
 const withLauncherMainActivity = config =>
   withMainActivity(config, activityConfig => {
     let contents = activityConfig.modResults.contents;
-    if (!contents.includes('private fun getBootTheme()')) {
-      contents = contents.replace(
-        /class MainActivity\s*:\s*ReactActivity\(\)\s*\{\n/,
-        match => `${match}${bootThemeMethod}`,
-      );
-    }
     contents = contents.replace(
-      /RNBootSplash\.init\(this,\s*(?:R\.style\.BootTheme|getBootTheme\(\))\)/,
+      /RNBootSplash\.init\(this,\s*(?:R\.style\.BootTheme|getBootTheme\(\)|LauncherIconModule\.getBootTheme\(this\))\)/,
       bootSplashInitialization,
     );
     activityConfig.modResults.contents = contents;
@@ -209,7 +181,7 @@ const patchGeneratedBootSplashFiles = (projectRoot, packageName) => {
   );
   let mainActivity = fs.readFileSync(mainActivityPath, 'utf8');
   mainActivity = mainActivity.replace(
-    /RNBootSplash\.init\(this,\s*(?:R\.style\.BootTheme|getBootTheme\(\))\)/,
+    /RNBootSplash\.init\(this,\s*(?:R\.style\.BootTheme|getBootTheme\(\)|LauncherIconModule\.getBootTheme\(this\))\)/,
     bootSplashInitialization,
   );
   fs.writeFileSync(mainActivityPath, mainActivity, 'utf8');
