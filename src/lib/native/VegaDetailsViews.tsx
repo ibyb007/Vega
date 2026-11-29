@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { forwardRef } from 'react';
 import {
   requireNativeComponent,
   StyleProp,
   useWindowDimensions,
+  View,
   ViewStyle,
 } from 'react-native';
 
@@ -62,17 +63,20 @@ const NativeVegaCreditsRowView = requireNativeComponent<any>('VegaCreditsRowView
 const HORIZONTAL_ROW_HEIGHT = 200;
 const VERTICAL_ROW_HEIGHT = 64;
 
-export const VegaEpisodeList: React.FC<VegaEpisodeListProps> = ({
-  rows,
-  targetKey,
-  focusNonce = 0,
-  paused = false,
-  hasTVPreferredFocus,
-  style,
-  onItemFocused,
-  onItemPress,
-  onFocusChange,
-}) => {
+export const VegaEpisodeList = forwardRef<View, VegaEpisodeListProps>(function VegaEpisodeList(
+  {
+    rows,
+    targetKey,
+    focusNonce = 0,
+    paused = false,
+    hasTVPreferredFocus,
+    style,
+    onItemFocused,
+    onItemPress,
+    onFocusChange,
+  },
+  ref,
+) {
   const { width: windowWidth } = useWindowDimensions();
   const horizontal = rows[0]?.isEpisode === true;
   const computedSize: ViewStyle = horizontal
@@ -81,6 +85,7 @@ export const VegaEpisodeList: React.FC<VegaEpisodeListProps> = ({
 
   return (
     <NativeVegaEpisodeListView
+      ref={ref}
       rows={rows}
       targetKey={targetKey ?? ''}
       focusNonce={focusNonce}
@@ -100,7 +105,7 @@ export const VegaEpisodeList: React.FC<VegaEpisodeListProps> = ({
       }
     />
   );
-};
+});
 
 export const VegaCreditsRow: React.FC<VegaCreditsRowProps> = ({
   directors,

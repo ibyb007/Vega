@@ -98,6 +98,7 @@ function withCustomNativeModules(config) {
       'CookieManagerPackage()',
       'VegaBrowsePackage()',
       'VegaDetailsPackage()',
+      'WafResolverPackage()',
     ];
 
     for (const pkg of packagesToAdd) {

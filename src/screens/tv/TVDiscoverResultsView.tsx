@@ -12,6 +12,12 @@ import {
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { TVFocusablePressable } from '../../components/tv/TVFocusablePressable';
+import {
+  VegaEpisodeList,
+  VegaCreditsRow,
+  VegaDetailRowPayload,
+  VegaEpisodeEvent,
+} from '../../lib/native/VegaDetailsViews';
 import { registerRailLeftEdge } from '../../lib/tv/registerRailLeftEdge';
 import { useTVEntryFocus } from '../../lib/tv/useTVEntryFocus';
 import type { useReadingOrderFocus } from '../../lib/tv/useReadingOrderFocus';
@@ -43,20 +49,10 @@ import { styles, SCREEN_WIDTH, SCREEN_HEIGHT, isQualityExcluded, DiscoverResumeH
 // release date; round director / cast photos).
 // ---------------------------------------------------------------------------
 
-// Explicit pixel sizes on purpose: Fabric collapses percentage-sized containers on TV.
-const EPISODE_CARD_W = 300;
-const EPISODE_CARD_H = 176;
-const EPISODE_CARD_GAP = 14;
-// Space kept around the focused (scaled) card so it is never clipped.
-const EPISODE_ROW_PAD_V = 12;
-const EPISODE_ROW_PAD_H = 8;
 // Page content starts this far from the left screen edge (RESULTS_PADDING_LEFT
 // in TVDiscoverScreen); the episode row runs off the right edge from there.
 const RESULTS_LEFT_INSET = 48;
 const BACK_SIZE = 44;
-// Credits strip: photo size and the strip's explicit height.
-const CREDIT_PHOTO = 104;
-const CREDIT_ROW_H = 190;
 // Right gutter of the results page (CONTAINER_PADDING_RIGHT in TVDiscoverScreen).
 const RESULTS_RIGHT_INSET = 56;
 
@@ -102,133 +98,6 @@ interface EpisodeCardData {
   sizeLabel?: string;
   isResumeTarget: boolean;
 }
-
-// Purely presentational; the TVFocusablePressable around it is the focus target.
-const EpisodeCardBody = React.memo(function EpisodeCardBody({
-  card,
-  resumePosition,
-}: {
-  card: EpisodeCardData;
-  resumePosition?: number;
-}) {
-  return (
-    <View style={local.hCardInner}>
-      {card.thumb ? (
-        <Image
-          source={{ uri: card.thumb }}
-          style={local.hCardImage}
-          resizeMode="cover"
-          // Skips the fade-in on Android -- adds up across a long row of thumbs.
-          fadeDuration={0}
-        />
-      ) : null}
-      <LinearGradient
-        pointerEvents="none"
-        colors={['rgba(10, 10, 14, 0.10)', 'rgba(10, 10, 14, 0.72)', 'rgba(10, 10, 14, 0.96)']}
-        locations={[0, 0.42, 1]}
-        style={local.hCardScrim}
-      />
-      {resumePosition ? (
-        <Text style={local.hResumeBadge}>
-          Resume {Math.floor(resumePosition / 60)}:{String(Math.floor(resumePosition % 60)).padStart(2, '0')}
-        </Text>
-      ) : null}
-      {card.sizeLabel ? (
-        <View style={local.hSizeBadge}>
-          <Text style={local.hSizeBadgeText}>{card.sizeLabel}</Text>
-        </View>
-      ) : null}
-      <View style={local.hCardBody}>
-        <View style={local.hBadge}>
-          <Text style={local.hBadgeText}>EPISODE {card.episodeNum}</Text>
-        </View>
-        <Text numberOfLines={1} style={local.hTitle}>
-          {card.cardTitle}
-        </Text>
-        {card.overview ? (
-          <Text numberOfLines={3} style={local.hOverview}>
-            {card.overview}
-          </Text>
-        ) : null}
-        <View style={local.hMetaRow}>
-          {card.runtimeLabel ? (
-            <View style={local.hMetaItem}>
-              <MaterialCommunityIcons name="clock-outline" size={13} color="#D1D5DB" />
-              <Text style={local.hMetaText}>{card.runtimeLabel}</Text>
-            </View>
-          ) : null}
-          {card.ratingLabel ? (
-            <View style={local.hMetaItem}>
-              <View style={local.hRatingTag}>
-                <Text style={local.hRatingTagText}>{card.ratingSource || 'IMDb'}</Text>
-              </View>
-              <Text style={local.hRatingValue}>{card.ratingLabel}</Text>
-            </View>
-          ) : null}
-          <View style={local.hMetaSpacer} />
-          {card.releaseDate ? (
-            <Text numberOfLines={1} style={local.hMetaText}>
-              {card.releaseDate}
-            </Text>
-          ) : null}
-        </View>
-      </View>
-    </View>
-  );
-});
-
-// One director / cast member: round photo (initials when there is none), name
-// and role. Focusable so D-pad Down from the episode row can reach the section.
-const CreditItem = React.memo(function CreditItem({
-  person,
-  onFocus,
-}: {
-  person: CreditPerson;
-  onFocus: () => void;
-}) {
-  const [photoFailed, setPhotoFailed] = useState(false);
-  const initials = person.name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase())
-    .join('');
-  return (
-    <TVFocusablePressable
-      scaleFocused={1.06}
-      focusedBorderColor="#8A5CF6"
-      borderRadius={14}
-      onFocus={onFocus}
-      style={local.creditItem}
-    >
-      {() => (
-        <View style={local.creditInner}>
-          {person.photo && !photoFailed ? (
-            <Image
-              source={{ uri: person.photo }}
-              style={local.creditPhoto}
-              resizeMode="cover"
-              fadeDuration={0}
-              onError={() => setPhotoFailed(true)}
-            />
-          ) : (
-            <View style={[local.creditPhoto, local.creditPhotoFallback]}>
-              <Text style={local.creditInitials}>{initials}</Text>
-            </View>
-          )}
-          <Text numberOfLines={2} style={local.creditName}>
-            {person.name}
-          </Text>
-          {person.role ? (
-            <Text numberOfLines={1} style={local.creditRole}>
-              {person.role}
-            </Text>
-          ) : null}
-        </View>
-      )}
-    </TVFocusablePressable>
-  );
-});
 
 // The "page 2" of TVDiscoverScreen: season/quality picker, episode/source
 // list, and playback resolution for one tapped catalog item. Split out of
@@ -579,39 +448,14 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
     [tmdbCredits, cinemetaCredits],
   );
 
-  // Credits strip: one horizontal row (directors / creators, then cast). Its
-  // own scrolling is off; focusing a person scrolls it, and the page scrolls
-  // vertically so the strip is in view.
-  const creditsScrollRef = useRef<ScrollView | null>(null);
-  const creditsOffsetRef = useRef(0);
   const creditsYRef = useRef(0);
-  const creditLayoutsRef = useRef<Record<string, { x: number; w: number }>>({});
-  const focusCredit = useCallback(
-    (key: string) => {
-      resultsScrollRef.current?.scrollTo({
-        x: 0,
-        y: Math.max(creditsYRef.current - 24, 0),
-        animated: false,
-      });
-      const l = creditLayoutsRef.current[key];
-      if (!l) return;
-      const viewport = SCREEN_WIDTH - RESULTS_LEFT_INSET - RESULTS_RIGHT_INSET;
-      const margin = 24;
-      const offset = creditsOffsetRef.current;
-      let next = offset;
-      if (l.x - margin < offset) next = Math.max(0, l.x - margin);
-      else if (l.x + l.w + margin > offset + viewport) next = l.x + l.w + margin - viewport;
-      if (next !== offset) {
-        creditsOffsetRef.current = next;
-        creditsScrollRef.current?.scrollTo({ x: next, y: 0, animated: true });
-      }
-    },
-    [resultsScrollRef],
-  );
-
-  // Episode cards' own native nodes, so the first card's Left and the last
-  // card's Right can point at themselves (key consumed, focus stays put).
-  const episodeNodesRef = useRef<Record<string, any>>({});
+  const scrollToCredits = useCallback(() => {
+    resultsScrollRef.current?.scrollTo({
+      x: 0,
+      y: Math.max(creditsYRef.current - 24, 0),
+      animated: false,
+    });
+  }, [resultsScrollRef]);
 
   // Season numbers present in the current list (usually exactly one).
   const seasonsKey = Array.from(new Set(baseEpisodes.map((e) => e.seasonNum)))
@@ -693,6 +537,81 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
         : !!resumeHint?.episodeLink && src.link === resumeHint.episodeLink,
     };
   });
+
+  const nativeEpisodeRows: VegaDetailRowPayload[] = useMemo(
+    () =>
+      episodeCards.map((card) => {
+        const pos = card.isResumeTarget ? resumeHint?.position : undefined;
+        const resumeLabel =
+          pos && pos > 0
+            ? `Resume ${Math.floor(pos / 60)}:${String(Math.floor(pos % 60)).padStart(2, '0')}`
+            : undefined;
+        return {
+          key: card.focusKey,
+          index: card.index,
+          isEpisode: true,
+          title: card.rawTitle || card.cardTitle,
+          cardTitle: card.cardTitle,
+          thumb: card.thumb,
+          overview: card.overview,
+          releaseDate: card.releaseDate,
+          sizeLabel: card.sizeLabel,
+          episodeNumber: card.episodeNum,
+          runtimeLabel: card.runtimeLabel,
+          ratingLabel: card.ratingLabel,
+          ratingSource: card.ratingSource,
+          isResumeTarget: card.isResumeTarget,
+          resumeLabel,
+        };
+      }),
+    [episodeCards, resumeHint?.position],
+  );
+
+  const preferredEpisodeCard = useMemo(
+    () =>
+      episodeCards.find((card) =>
+        resumeHint?.episodeKey || resumeHint?.episodeLink
+          ? shouldPreferResultsFocus(card.focusKey, card.isResumeTarget)
+          : shouldPreferResultsFocus(card.focusKey, false),
+      ),
+    [episodeCards, resumeHint?.episodeKey, resumeHint?.episodeLink, shouldPreferResultsFocus],
+  );
+
+  const handleNativeEpisodeFocused = useCallback(
+    (ev: VegaEpisodeEvent) => {
+      const card = episodeCards[ev.index];
+      if (!card) return;
+      hasMovedFromBackRef.current = true;
+      noteResultsFocus(card.focusKey);
+      if (isStremioProvider(activeSourcePost?.provider)) {
+        scheduleStremioStreamPrefetch(activeSourcePost!.provider!, [
+          card.link,
+          episodeCards[ev.index + 1]?.link,
+        ]);
+      }
+    },
+    [episodeCards, noteResultsFocus, activeSourcePost],
+  );
+
+  const handleNativeEpisodePress = useCallback(
+    (ev: VegaEpisodeEvent) => {
+      const card = episodeCards[ev.index];
+      if (!card) return;
+      handleResolveAndPlay(
+        card.link,
+        sourceInfo?.title ||
+          activeSourcePost?.title ||
+          resultsTarget?.title ||
+          card.rawTitle ||
+          `Episode ${card.index + 1}`,
+        'series',
+        card.index,
+        playerEpisodes,
+        card.stableKey,
+      );
+    },
+    [episodeCards, handleResolveAndPlay, sourceInfo?.title, activeSourcePost?.title, resultsTarget?.title, playerEpisodes],
+  );
 
   // Reading-order Left/Right chain: reset at the top of every results
   // render; each focusable below adds itself, in visual order, via
@@ -1017,85 +936,19 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
                   ) : episodeCards.length > 0 ? (
                     <View style={local.episodesBlock}>
                       <Text style={styles.subHeader}>Episodes</Text>
-                      {/* Horizontal episode cards -- same card as TVDetailsScreen
-                          (still, number, title, synopsis, runtime, rating, date).
-                          Each card is its own native focus target, chained into
-                          the page's Left/Right reading order; the row follows
-                          focus. Explicit pixel sizes: Fabric collapses %-sized
-                          containers on TV. */}
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        removeClippedSubviews={false}
-                        style={local.episodesRow}
-                        contentContainerStyle={local.episodesRowContent}
-                      >
-                        {episodeCards.map((card, cardIdx) => {
-                          // Keep the card's place in the reading-order chain,
-                          // but nothing sits left of the first card or right
-                          // of the last one: those keys must not move focus
-                          // (the default search would jump to the credits).
-                          const links: { nextFocusLeft?: number; nextFocusRight?: number } = {
-                            ...chain.propsFor(card.focusKey),
-                          };
-                          const selfHandle = episodeNodesRef.current[card.focusKey]
-                            ? findNodeHandle(episodeNodesRef.current[card.focusKey]) ?? undefined
-                            : undefined;
-                          if (cardIdx === 0) links.nextFocusLeft = selfHandle;
-                          if (cardIdx === episodeCards.length - 1) links.nextFocusRight = selfHandle;
-                          return (
-                          <TVFocusablePressable
-                            key={keyFor(card.focusKey)}
-                            ref={(el) => {
-                              episodeNodesRef.current[card.focusKey] = el;
-                              setItemRef(card.focusKey, el);
-                            }}
-                            {...links}
-                            hasTVPreferredFocus={
-                              resumeHint?.episodeKey || resumeHint?.episodeLink
-                                ? shouldPreferResultsFocus(card.focusKey, card.isResumeTarget)
-                                : shouldPreferResultsFocus(card.focusKey, false)
-                            }
-                            onFocus={() => {
-                              noteResultsFocus(card.focusKey);
-                              // Stremio addon: warm this episode's (and the
-                              // next one's) server/quality list.
-                              if (isStremioProvider(activeSourcePost?.provider)) {
-                                scheduleStremioStreamPrefetch(activeSourcePost!.provider!, [
-                                  card.link,
-                                  episodeCards[cardIdx + 1]?.link,
-                                ]);
-                              }
-                            }}
-                            scaleFocused={1.04}
-                            focusedBorderColor="#8A5CF6"
-                            borderRadius={12}
-                            onPress={() =>
-                              handleResolveAndPlay(
-                                card.link,
-                                sourceInfo?.title ||
-                                  activeSourcePost?.title ||
-                                  resultsTarget?.title ||
-                                  card.rawTitle ||
-                                  `Episode ${card.index + 1}`,
-                                'series',
-                                card.index,
-                                playerEpisodes,
-                                card.stableKey,
-                              )
-                            }
-                            style={local.hCard}
-                          >
-                            {() => (
-                              <EpisodeCardBody
-                                card={card}
-                                resumePosition={card.isResumeTarget ? resumeHint?.position : undefined}
-                              />
-                            )}
-                          </TVFocusablePressable>
-                          );
-                        })}
-                      </ScrollView>
+                      <VegaEpisodeList
+                        key={keyFor(preferredEpisodeCard?.focusKey || episodeCards[0].focusKey)}
+                        ref={(el) =>
+                          setItemRef(preferredEpisodeCard?.focusKey || episodeCards[0].focusKey, el)
+                        }
+                        rows={nativeEpisodeRows}
+                        targetKey={preferredEpisodeCard?.focusKey ?? episodeCards[0].focusKey}
+                        hasTVPreferredFocus={Boolean(preferredEpisodeCard)}
+                        paused={seasonPickerVisible}
+                        onItemFocused={handleNativeEpisodeFocused}
+                        onItemPress={handleNativeEpisodePress}
+                        style={{ width: SCREEN_WIDTH - RESULTS_LEFT_INSET, marginLeft: -8 }}
+                      />
                     </View>
                   ) : (
                     <Text style={styles.emptySubtitle}>No episodes found for this season.</Text>
@@ -1240,60 +1093,25 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
                   : parts[0];
               })()}
             </Text>
-            <ScrollView
-              ref={creditsScrollRef}
-              horizontal
-              scrollEnabled={false}
-              showsHorizontalScrollIndicator={false}
-              removeClippedSubviews={false}
-              style={{
-                width: SCREEN_WIDTH - RESULTS_LEFT_INSET - RESULTS_RIGHT_INSET,
-                height: CREDIT_ROW_H,
+            <VegaCreditsRow
+              directors={credits.directors.map((p) => ({
+                name: p.name,
+                role: p.role,
+                photo: p.photo,
+              }))}
+              cast={credits.cast.map((p) => ({
+                name: p.name,
+                role: p.role,
+                photo: p.photo,
+              }))}
+              style={{ width: SCREEN_WIDTH - RESULTS_LEFT_INSET - RESULTS_RIGHT_INSET }}
+              onFocusChange={(focused) => {
+                if (focused) {
+                  hasMovedFromBackRef.current = true;
+                  scrollToCredits();
+                }
               }}
-              contentContainerStyle={local.creditsRow}
-            >
-              {credits.directors.map((p) => {
-                const key = `dir-${p.id ?? p.name}`;
-                return (
-                  <View
-                    key={key}
-                    onLayout={(e) => {
-                      creditLayoutsRef.current[key] = { x: e.nativeEvent.layout.x, w: e.nativeEvent.layout.width };
-                    }}
-                  >
-                    <CreditItem
-                      person={p}
-                      onFocus={() => {
-                        hasMovedFromBackRef.current = true;
-                        focusCredit(key);
-                      }}
-                    />
-                  </View>
-                );
-              })}
-              {credits.directors.length > 0 && credits.cast.length > 0 ? (
-                <View style={local.creditsDivider} />
-              ) : null}
-              {credits.cast.map((p) => {
-                const key = `cast-${p.id ?? p.name}`;
-                return (
-                  <View
-                    key={key}
-                    onLayout={(e) => {
-                      creditLayoutsRef.current[key] = { x: e.nativeEvent.layout.x, w: e.nativeEvent.layout.width };
-                    }}
-                  >
-                    <CreditItem
-                      person={p}
-                      onFocus={() => {
-                        hasMovedFromBackRef.current = true;
-                        focusCredit(key);
-                      }}
-                    />
-                  </View>
-                );
-              })}
-            </ScrollView>
+            />
           </View>
         )}
       </ScrollView>
@@ -1456,208 +1274,8 @@ const local = StyleSheet.create({
   episodesBlock: {
     marginTop: 4,
   },
-  episodesRow: {
-    width: SCREEN_WIDTH - RESULTS_LEFT_INSET,
-    height: EPISODE_CARD_H + EPISODE_ROW_PAD_V * 2,
-    // Cancels the row's own left padding so the first card lines up with the text.
-    marginLeft: -EPISODE_ROW_PAD_H,
-  },
-  episodesRowContent: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingVertical: EPISODE_ROW_PAD_V,
-    paddingHorizontal: EPISODE_ROW_PAD_H,
-  },
-  hCard: {
-    width: EPISODE_CARD_W,
-    height: EPISODE_CARD_H,
-    marginRight: EPISODE_CARD_GAP,
-    backgroundColor: '#16161E',
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    overflow: 'hidden',
-  },
-  // The pressable has a 2px border; the content fills what is inside it.
-  hCardInner: {
-    width: EPISODE_CARD_W - 4,
-    height: EPISODE_CARD_H - 4,
-  },
-  hCardImage: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: EPISODE_CARD_W - 4,
-    height: EPISODE_CARD_H - 4,
-  },
-  hCardScrim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: EPISODE_CARD_W - 4,
-    height: EPISODE_CARD_H - 4,
-  },
-  hCardBody: {
-    position: 'absolute',
-    left: 0,
-    bottom: 0,
-    width: EPISODE_CARD_W - 4,
-    paddingHorizontal: 12,
-    paddingBottom: 10,
-  },
-  hBadge: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-    borderRadius: 5,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    marginBottom: 4,
-  },
-  hBadgeText: {
-    color: '#E5E7EB',
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1,
-  },
-  hTitle: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 3,
-  },
-  hOverview: {
-    color: '#E5E7EB',
-    fontSize: 11,
-    lineHeight: 15,
-    marginBottom: 6,
-  },
-  hMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  hMetaItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  hMetaSpacer: {
-    flex: 1,
-  },
-  hMetaText: {
-    color: '#D1D5DB',
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  hRatingTag: {
-    backgroundColor: '#F5C518',
-    borderRadius: 3,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-  },
-  hRatingTagText: {
-    color: '#000000',
-    fontSize: 9,
-    fontWeight: '900',
-  },
-  hRatingValue: {
-    color: '#F5C518',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  hResumeBadge: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '700',
-    backgroundColor: 'rgba(138, 92, 246, 0.85)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 5,
-    overflow: 'hidden',
-  },
-  hSizeBadge: {
-    position: 'absolute',
-    top: 8,
-    left: 8,
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
-    borderRadius: 5,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-  },
-  hSizeBadgeText: {
-    color: '#E5E7EB',
-    fontSize: 10,
-    fontWeight: '700',
-  },
-
-  // Director / cast.
   creditsSection: {
     marginTop: 4,
-  },
-  creditsRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingVertical: 8,
-    paddingHorizontal: 4,
-  },
-  creditsDivider: {
-    width: 1,
-    height: CREDIT_PHOTO,
-    marginHorizontal: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
-  },
-  creditItem: {
-    width: CREDIT_PHOTO + 24,
-    padding: 4,
-    marginRight: 4,
-  },
-  creditInner: {
-    alignItems: 'center',
-  },
-  creditPhoto: {
-    width: CREDIT_PHOTO,
-    height: CREDIT_PHOTO,
-    borderRadius: CREDIT_PHOTO / 2,
-    backgroundColor: '#1A1A22',
-  },
-  creditPhotoFallback: {
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  creditInitials: {
-    color: '#9CA3AF',
-    fontSize: 26,
-    fontWeight: '700',
-  },
-  // Dark hue behind names / roles so they stay readable over the backdrop.
-  creditName: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-    textAlign: 'center',
-    marginTop: 6,
-    maxWidth: CREDIT_PHOTO + 16,
-    backgroundColor: 'rgba(0, 0, 0, 0.62)',
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    overflow: 'hidden',
-    textShadowColor: 'rgba(0, 0, 0, 0.95)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
-  },
-  creditRole: {
-    color: '#E5E7EB',
-    fontSize: 10,
-    textAlign: 'center',
-    marginTop: 3,
-    maxWidth: CREDIT_PHOTO + 16,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    borderRadius: 5,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    overflow: 'hidden',
   },
 });
 

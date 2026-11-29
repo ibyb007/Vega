@@ -7,7 +7,6 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { M3ThemeProvider } from './theme/M3ThemeProvider';
 import GlobalErrorBoundary from './components/GlobalErrorBoundary';
-import WafWebViewDialog from './components/WafWebViewDialog';
 import ProviderSandboxHost from './components/ProviderSandboxHost';
 import AppDialogHost from './components/AppDialogHost';
 import UpdateGlassPanel from './components/tv/UpdateGlassPanel';
@@ -544,7 +543,6 @@ export default function App() {
                 )}
 
                 <UpdateGlassPanel />
-                <WafWebViewDialog />
                 <ProviderSandboxHost />
               </View>
             </QueryClientProvider>

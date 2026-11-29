@@ -1,10 +1,19 @@
+import {NativeModules} from 'react-native';
 import {headers as commonHeaders} from '../providers/headers';
 import type {
   OpenWebViewOptions,
   OpenWebViewResult,
 } from '../providers/types';
-import {useWafStore} from '../zustand/wafStore';
 import {buildCookieString, getCookies, pickUserAgent, deleteCookie} from './cookieManager';
+
+const nativeWafResolver = NativeModules.WafResolverModule as
+  | {
+      open(
+        url: string,
+        options?: OpenWebViewOptions & {userAgent?: string},
+      ): Promise<OpenWebViewResult>;
+    }
+  | undefined;
 
 /**
  * Opens a dialog WebView so the user can solve a WAF / captcha challenge
@@ -75,13 +84,13 @@ export const openWebView = (
       await deleteCookie(url, options.waitForCookie);
     }
 
-    return new Promise<OpenWebViewResult>((resolve, reject) => {
-      useWafStore.getState().enqueue({
-        url,
-        resolve,
-        reject,
-        ...options,
-      });
+    if (!nativeWafResolver) {
+      throw new Error('WafResolverModule is not linked');
+    }
+
+    return nativeWafResolver.open(url, {
+      ...options,
+      userAgent,
     });
   };
 
