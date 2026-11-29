@@ -1,7 +1,7 @@
-import {cache, getColors} from 'react-native-image-colors';
+import {cache, getColors} from '../src/lib/native/ImageColors';
 import {extractImageAccent} from '../src/lib/imageAccent';
 
-jest.mock('react-native-image-colors', () => ({
+jest.mock('../src/lib/native/ImageColors', () => ({
   cache: {
     removeItem: jest.fn(),
   },

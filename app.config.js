@@ -20,8 +20,6 @@ module.exports = () => {
     // placed NavRailManager/TVNavRailView/NavIconView/NavRailModule.kt).
     './plugins/with-native-nav-rail.js',
     './plugins/android-native-config.js',
-    './plugins/with-saf-copy-module.js',
-    './plugins/with-uri-permission-module.js',
     './plugins/with-proguard-rules.js',
     './plugins/with-jvm-args.js',
     './plugins/with-android-release-gradle.js',

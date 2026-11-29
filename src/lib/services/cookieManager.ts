@@ -1,3 +1,5 @@
+import {NativeModules} from 'react-native';
+
 interface NativeCookie {
   name: string;
   value: string;
@@ -8,18 +10,8 @@ interface NativeCookie {
   expires?: string;
 }
 
-let cookieManager: any = null;
 export const getCookieManager = () => {
-  if (cookieManager) {
-    return cookieManager;
-  }
-  try {
-    cookieManager = require('@preeternal/react-native-cookie-manager').default;
-  } catch (e) {
-    console.warn('[cookieManager] native module unavailable', e);
-    cookieManager = null;
-  }
-  return cookieManager;
+  return NativeModules.VegaCookieManagerModule ?? null;
 };
 
 // Case-insensitive lookup of the User-Agent from a headers object.

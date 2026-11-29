@@ -92,6 +92,10 @@ function withCustomNativeModules(config) {
       'PlaybackSessionPackage()',
       'AppUpdatePackage()',
       'VegaPlayerPackage()',
+      'SafCopyPackage()',
+      'UriPermissionPackage()',
+      'ImageAccentPackage()',
+      'CookieManagerPackage()',
     ];
 
     for (const pkg of packagesToAdd) {
@@ -178,6 +182,14 @@ function withCustomNativeModules(config) {
     implementation 'androidx.media3:media3-datasource-okhttp:1.8.0'
     implementation 'androidx.media3:media3-ui:1.8.0'
     implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1'\n`,
+      );
+    }
+
+    if (!contents.includes('androidx.palette:palette')) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        match =>
+          `${match}\n    implementation 'androidx.palette:palette:1.0.0'\n`,
       );
     }
 

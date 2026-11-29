@@ -1,5 +1,5 @@
 import * as RNFS from '@dr.pogodin/react-native-fs';
-import {cache as imageColorsCache} from 'react-native-image-colors';
+import {cache as imageColorsCache} from './native/ImageColors';
 import {queryClient} from './client';
 import {clearHeroCache} from './hooks/useHomePageData';
 import {clearImageAccentCache} from './imageAccent';

@@ -18,7 +18,7 @@ jest.mock('@dr.pogodin/react-native-fs', () => ({
   unlink: (path: string) => mockUnlink(path),
 }));
 
-jest.mock('react-native-image-colors', () => ({
+jest.mock('../src/lib/native/ImageColors', () => ({
   cache: {clear: () => mockClearImageColors()},
 }));
 

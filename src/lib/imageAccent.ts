@@ -1,4 +1,4 @@
-import {cache, getColors} from 'react-native-image-colors';
+import {cache, getColors} from './native/ImageColors';
 import {mixHex} from '../theme/seeds';
 
 const IMAGE_COLOR_FALLBACK = '#FFFFFF';
