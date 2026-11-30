@@ -12,6 +12,7 @@
 //
 // Spec: https://github.com/Stremio/stremio-addon-sdk/tree/master/docs/api
 
+import {NativeModules, Platform} from 'react-native';
 import type {
   Catalog,
   EpisodeLink,
@@ -22,6 +23,11 @@ import type {
   Stream,
   TextTracks,
 } from '../providers/types';
+
+const getNativeStremio = (): any =>
+  Platform.OS === 'android' ? NativeModules?.StremioAddonModule : undefined;
+
+let stremioReqSeq = 0;
 import {getScopedKvKey} from '../sandbox/providerRpc';
 import {providerKvStorage} from '../storage/StorageService';
 import {extensionStorage, ProviderExtension} from '../storage/extensionStorage';
@@ -184,6 +190,35 @@ export interface InstallResult {
 export const installStremioAddon = async (
   rawUrl: string,
 ): Promise<InstallResult> => {
+  const native = getNativeStremio();
+  if (native?.inspectManifestForInstall) {
+    const inspected = await native.inspectManifestForInstall(rawUrl);
+    const existing = extensionStorage
+      .getInstalledProviders()
+      .find(p => p.value === inspected.value);
+    const provider: ProviderExtension = {
+      value: inspected.value,
+      display_name: String(inspected.name),
+      source: {author: STREMIO_SOURCE_AUTHOR, url: inspected.manifestUrl},
+      version: String(inspected.version || '1.0.0'),
+      icon: typeof inspected.logo === 'string' ? inspected.logo : '',
+      disabled: false,
+      type: 'global',
+      installed: true,
+      hasSettings: true,
+      installedAt: Date.now(),
+      lastUpdated: Date.now(),
+    };
+    if (!existing) {
+      extensionStorage.installProvider(provider);
+    }
+    return {
+      provider: existing ?? provider,
+      alreadyInstalled: !!existing,
+      hasStreams: !!inspected.hasStreams,
+      usesNuvioCatalog: !!inspected.usesNuvioCatalog,
+    };
+  }
   const manifestUrl = normalizeManifestUrl(rawUrl);
   const {manifest} = await loadManifest(manifestUrl);
 
@@ -287,6 +322,14 @@ export const hasCustomStremioCatalogSettings = (
 export const getStremioSettingsSchema = async (
   providerValue: string,
 ): Promise<SettingsField[]> => {
+  const native = getNativeStremio();
+  if (native?.getStremioSettingsSchema) {
+    return native.getStremioSettingsSchema(
+      getAddonUrl(providerValue),
+      getProviderDisplayName(providerValue),
+      NUVIO_MANIFEST_URL,
+    );
+  }
   const {manifest} = await loadManifest(getAddonUrl(providerValue));
   const addonCatalogs = browsableCatalogs(manifest).slice(0, MAX_ADDON_ROWS);
   const hasAddonCatalogs = addonCatalogs.length > 0;
@@ -348,6 +391,26 @@ export const getStremioSettingsSchema = async (
 };
 
 export const getStremioCatalog = async (providerValue: string): Promise<Catalog[]> => {
+  const native = getNativeStremio();
+  if (native?.getStremioCatalog) {
+    const nuvioPref =
+      readStremioKv<boolean>(providerValue, STREMIO_NUVIO_CATALOG_KEY, true) !== false;
+    const addonPref =
+      readStremioKv<boolean>(providerValue, STREMIO_ADDON_CATALOG_KEY, true) !== false;
+    const hiddenRaw = readStremioKv<unknown>(
+      providerValue,
+      STREMIO_HIDE_CATALOGS_KEY,
+      [],
+    );
+    const hidden = Array.isArray(hiddenRaw) ? hiddenRaw.map(v => String(v)) : [];
+    return native.getStremioCatalog(
+      getAddonUrl(providerValue),
+      NUVIO_MANIFEST_URL,
+      nuvioPref,
+      addonPref,
+      hidden,
+    );
+  }
   const {manifest} = await loadManifest(getAddonUrl(providerValue));
   const addonCatalogs = browsableCatalogs(manifest).slice(0, MAX_ADDON_ROWS);
   const hasAddonCatalogs = addonCatalogs.length > 0;
@@ -474,6 +537,23 @@ export const getStremioPosts = async ({
   providerValue: string;
   signal?: AbortSignal;
 }): Promise<Post[]> => {
+  const native = getNativeStremio();
+  if (native?.getStremioPosts) {
+    const requestId = signal ? `stremio-posts-${++stremioReqSeq}` : undefined;
+    const onAbort = requestId ? () => native.cancel?.(requestId) : undefined;
+    if (onAbort) signal?.addEventListener('abort', onAbort, {once: true});
+    try {
+      return await native.getStremioPosts(
+        getAddonUrl(providerValue),
+        NUVIO_MANIFEST_URL,
+        filter,
+        page,
+        requestId ?? null,
+      );
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
+  }
   const [source, type, ...idParts] = filter.split('|');
   const id = idParts.join('|');
   if (!type || !id) return [];
@@ -519,6 +599,18 @@ export const getStremioDirectMatch = async ({
   year?: string;
   poster?: string;
 }): Promise<Post | null> => {
+  const native = getNativeStremio();
+  if (native?.getStremioDirectMatch) {
+    return native.getStremioDirectMatch(
+      getAddonUrl(providerValue),
+      providerValue,
+      imdbId,
+      type,
+      title,
+      year ?? null,
+      poster ?? null,
+    );
+  }
   if (!/^tt\d+$/i.test(imdbId) || !isMediaType(type)) return null;
   const {manifest} = await loadManifest(getAddonUrl(providerValue));
   const res = manifest.resources.find(
@@ -577,6 +669,23 @@ export const searchStremio = async ({
   providerValue: string;
   signal?: AbortSignal;
 }): Promise<Post[]> => {
+  const native = getNativeStremio();
+  if (native?.searchStremio) {
+    const requestId = signal ? `stremio-search-${++stremioReqSeq}` : undefined;
+    const onAbort = requestId ? () => native.cancel?.(requestId) : undefined;
+    if (onAbort) signal?.addEventListener('abort', onAbort, {once: true});
+    try {
+      return await native.searchStremio(
+        getAddonUrl(providerValue),
+        NUVIO_MANIFEST_URL,
+        searchQuery,
+        page,
+        requestId ?? null,
+      );
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
+  }
   const query = searchQuery.trim();
   if (!query || page > 1) return [];
 
@@ -716,6 +825,15 @@ export const getStremioMeta = async ({
   link: string;
   provider: string;
 }): Promise<Info> => {
+  const native = getNativeStremio();
+  if (native?.getStremioMeta) {
+    return native.getStremioMeta(
+      getAddonUrl(provider),
+      NUVIO_MANIFEST_URL,
+      provider,
+      link,
+    );
+  }
   const {type, id} = splitLink(link);
   // Start the stream request right away so it runs alongside the meta
   // request instead of after it.
@@ -822,6 +940,15 @@ export const getStremioEpisodes = async ({
   url: string;
   providerValue: string;
 }): Promise<EpisodeLink[]> => {
+  const native = getNativeStremio();
+  if (native?.getStremioEpisodes) {
+    return native.getStremioEpisodes(
+      getAddonUrl(providerValue),
+      NUVIO_MANIFEST_URL,
+      providerValue,
+      url,
+    );
+  }
   const hashIdx = url.lastIndexOf('#');
   const linkPart = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
   const season = hashIdx >= 0 ? Number(url.slice(hashIdx + 1)) : 1;
@@ -931,6 +1058,18 @@ const movieStreamsFor = async (
 
 /** Warm the caches for a title (Home calls this when a card is focused). */
 export const prefetchStremioDetails = (providerValue: string, link: string): void => {
+  const native = getNativeStremio();
+  if (native?.prefetchStremioDetails) {
+    try {
+      native.prefetchStremioDetails(
+        getAddonUrl(providerValue),
+        NUVIO_MANIFEST_URL,
+        providerValue,
+        link,
+      );
+    } catch {}
+    return;
+  }
   try {
     const {type, id} = splitLink(link);
     fetchRawMeta(providerValue, type, id).catch(() => {});
@@ -964,6 +1103,17 @@ export const scheduleStremioStreamPrefetch = (
   providerValue: string,
   links: (string | undefined)[],
 ): void => {
+  const native = getNativeStremio();
+  if (native?.scheduleStremioStreamPrefetch) {
+    try {
+      native.scheduleStremioStreamPrefetch(
+        getAddonUrl(providerValue),
+        providerValue,
+        links.filter((l): l is string => typeof l === 'string' && l.length > 0),
+      );
+    } catch {}
+    return;
+  }
   if (episodePrefetchTimer) clearTimeout(episodePrefetchTimer);
   episodePrefetchTimer = setTimeout(() => {
     episodePrefetchTimer = null;
@@ -975,13 +1125,37 @@ export const scheduleStremioStreamPrefetch = (
 export const prefetchStremioStreams = (
   providerValue: string,
   links: (string | undefined)[],
-): void => warmStreams(providerValue, links);
+): void => {
+  const native = getNativeStremio();
+  if (native?.prefetchStremioStreams) {
+    try {
+      native.prefetchStremioStreams(
+        getAddonUrl(providerValue),
+        providerValue,
+        links.filter((l): l is string => typeof l === 'string' && l.length > 0),
+      );
+    } catch {}
+    return;
+  }
+  warmStreams(providerValue, links);
+};
 
 /**
  * Load the manifest of every installed addon (and the Nuvio catalog) in the
  * background so the first meta / stream request skips that round trip.
  */
 export const warmStremioAddons = (): void => {
+  const native = getNativeStremio();
+  if (native?.warmStremioAddons) {
+    try {
+      const urls = extensionStorage
+        .getInstalledProviders()
+        .filter(p => isStremioProvider(p.value) && !p.disabled && p.source?.url)
+        .map(p => p.source!.url as string);
+      native.warmStremioAddons(urls, NUVIO_MANIFEST_URL);
+    } catch {}
+    return;
+  }
   try {
     extensionStorage
       .getInstalledProviders()
@@ -1037,6 +1211,14 @@ export const getStremioStreams = async ({
   providerValue: string;
   signal?: AbortSignal;
 }): Promise<Stream[]> => {
+  const native = getNativeStremio();
+  if (native?.getStremioStreams) {
+    return native.getStremioStreams(
+      getAddonUrl(providerValue),
+      providerValue,
+      link,
+    );
+  }
   // `type/id#n` selects one entry of the (cached) stream list.
   const hashIdx = link.lastIndexOf('#');
   const plain = hashIdx >= 0 ? link.slice(0, hashIdx) : link;

@@ -1,11 +1,16 @@
+import {DeviceEventEmitter, NativeModules, Platform} from 'react-native';
 import {
   MAX_MODULE_SIZE,
   SANDBOX_INVOKE_TIMEOUT_MS,
   type HostMessage,
+  type RpcOperation,
   type SandboxMessage,
 } from './protocol';
 import {utf8ToBase64} from './base64';
 import {handleProviderRpc} from './providerRpc';
+
+const getNativeSandbox = (): any =>
+  Platform?.OS === 'android' ? NativeModules?.ProviderSandboxModule : undefined;
 
 /**
  * Native side transport for the provider sandbox.
@@ -41,6 +46,53 @@ class SandboxBridge {
   private readonly pending = new Map<string, PendingInvoke>();
   private reloadRequester: (() => void) | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
+  private nativeRpcSub: {remove: () => void} | null = null;
+  private nativeInitialized = false;
+
+  /** Registers the native Kotlin headless WebView host (Android). */
+  registerNative(runtimeJs: string): boolean {
+    const native = getNativeSandbox();
+    if (!native?.initialize || !native?.invoke) {
+      return false;
+    }
+    this.nativeRpcSub?.remove();
+    this.nativeRpcSub = DeviceEventEmitter.addListener(
+      'onProviderSandboxRpc',
+      (evt: {
+        token: string;
+        id: number;
+        providerValue: string;
+        operation: RpcOperation;
+        argsJson?: string;
+      }) => {
+        let parsedArgs: unknown = {};
+        try {
+          parsedArgs = evt.argsJson ? JSON.parse(evt.argsJson) : {};
+        } catch {
+          parsedArgs = {};
+        }
+        handleProviderRpc(evt.providerValue, evt.operation, parsedArgs)
+          .then(result => {
+            const serialized =
+              result === undefined ? 'undefined' : JSON.stringify(result);
+            native.resolveHostRpc?.(evt.token, evt.id, serialized, null);
+          })
+          .catch(error => {
+            const msg = error instanceof Error ? error.message : String(error);
+            native.resolveHostRpc?.(evt.token, evt.id, null, msg);
+          });
+      },
+    );
+    native.initialize(runtimeJs);
+    this.nativeInitialized = true;
+    return true;
+  }
+
+  unregisterNative(): void {
+    this.nativeRpcSub?.remove();
+    this.nativeRpcSub = null;
+    this.nativeInitialized = false;
+  }
 
   /** Called by the host component once the WebView is mounted. */
   register(injector: Injector, requestReload: () => void): void {
@@ -206,6 +258,54 @@ class SandboxBridge {
     }
 
     const token = randomToken();
+
+    const native = getNativeSandbox();
+    if (this.nativeInitialized && native?.invoke) {
+      return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          native.cancel?.(token);
+          reject(new Error('Provider request aborted'));
+        };
+        signal?.addEventListener('abort', onAbort, {once: true});
+
+        native
+          .invoke(
+            token,
+            moduleCode,
+            providerValue,
+            exportName ?? null,
+            JSON.stringify(args ?? {}),
+            JSON.stringify(state ?? {}),
+            SANDBOX_INVOKE_TIMEOUT_MS,
+          )
+          .then((raw: string) => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            const parsed = JSON.parse(raw) as Extract<
+              SandboxMessage,
+              {type: 'result'}
+            >;
+            if (parsed.error) {
+              reject(new Error(parsed.error));
+              return;
+            }
+            if (parsed.state) {
+              onStateSaved?.(providerValue, parsed.state);
+            }
+            resolve(parsed.result as T);
+          })
+          .catch((err: unknown) => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          });
+      });
+    }
 
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {

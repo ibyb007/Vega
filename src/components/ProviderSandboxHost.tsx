@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef} from 'react';
-import {View} from 'react-native';
+import {NativeModules, Platform, View} from 'react-native';
 import {WebView} from 'react-native-webview';
 import type {WebViewMessageEvent} from 'react-native-webview';
 import {SANDBOX_RUNTIME} from '../lib/sandbox/generated/sandboxRuntime.generated';
@@ -37,6 +37,10 @@ const buildHtml = (runtime: string): string => `<!DOCTYPE html>
 </body>
 </html>`;
 
+const hasNativeSandbox =
+  Platform.OS === 'android' &&
+  Boolean(NativeModules?.ProviderSandboxModule?.initialize);
+
 const ProviderSandboxHost = () => {
   const webViewRef = useRef<WebView>(null);
 
@@ -50,6 +54,9 @@ const ProviderSandboxHost = () => {
   }, []);
 
   useEffect(() => {
+    if (hasNativeSandbox && sandboxBridge.registerNative(SANDBOX_RUNTIME)) {
+      return () => sandboxBridge.unregisterNative();
+    }
     sandboxBridge.register(inject, requestReload);
     return () => sandboxBridge.unregister();
   }, [inject, requestReload]);
@@ -57,6 +64,10 @@ const ProviderSandboxHost = () => {
   const onMessage = useCallback((event: WebViewMessageEvent) => {
     sandboxBridge.handleSandboxMessage(event.nativeEvent.data);
   }, []);
+
+  if (hasNativeSandbox) {
+    return null;
+  }
 
   return (
     <View

@@ -100,6 +100,9 @@ function withCustomNativeModules(config) {
       'VegaDetailsPackage()',
       'WafResolverPackage()',
       'ProviderHttpPackage()',
+      'CinemetaPackage()',
+      'StremioAddonPackage()',
+      'ProviderSandboxPackage()',
     ];
 
     for (const pkg of packagesToAdd) {
@@ -202,6 +205,14 @@ function withCustomNativeModules(config) {
         /dependencies\s*\{/,
         match =>
           `${match}\n    implementation 'androidx.recyclerview:recyclerview:1.3.2'\n    implementation 'io.coil-kt:coil:2.7.0'\n`,
+      );
+    }
+
+    if (!contents.includes('kotlinx-coroutines-android')) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        match =>
+          `${match}\n    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'\n`,
       );
     }
 

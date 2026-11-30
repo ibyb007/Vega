@@ -6,6 +6,7 @@
 // and their scraped titles are often messier than Cinemeta's canonical
 // `name`.
 
+import { NativeModules, Platform } from 'react-native';
 import {
   cleanTitle,
   extractYearFromTitle,
@@ -15,6 +16,9 @@ import {
   normalizeMediaKind,
   toSearchQuery,
 } from '../utils/titleMatcher';
+
+const getNativeCinemeta = (): any =>
+  Platform.OS === 'android' ? NativeModules?.CinemetaModule : undefined;
 
 const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 
@@ -97,6 +101,14 @@ export const titlesAgree = (canonical: string | undefined, providerTitle: string
   );
 };
 
+const rememberMetaFromNative = (meta: CinemetaMeta | null, fallbackType: string): void => {
+  if (!meta) return;
+  const id = (meta.imdb_id || meta.id || '').toLowerCase();
+  if (id.startsWith('tt')) {
+    rememberBounded(metaCache, keyFor(id, fallbackType === 'series' ? 'series' : 'movie'), meta, META_CACHE_LIMIT);
+  }
+};
+
 export const fetchCinemetaMeta = (
   imdbId: string | undefined,
   type: string | undefined,
@@ -110,6 +122,22 @@ export const fetchCinemetaMeta = (
 
   const pending = metaInFlight.get(key);
   if (pending) return pending;
+
+  const native = getNativeCinemeta();
+  if (native?.fetchCinemetaMeta) {
+    const req = Promise.resolve<CinemetaMeta | null>(native.fetchCinemetaMeta(imdbId, mediaType))
+      .then((meta) => {
+        metaInFlight.delete(key);
+        rememberMetaFromNative(meta, mediaType);
+        return meta || null;
+      })
+      .catch(() => {
+        metaInFlight.delete(key);
+        return null;
+      });
+    metaInFlight.set(key, req);
+    return req;
+  }
 
   const request = fetch(`${CINEMETA_BASE}/meta/${mediaType}/${imdbId}.json`)
     .then((res) => res.json())
@@ -137,6 +165,22 @@ export const fetchMatchingCinemetaMeta = async (
   type: string | undefined,
   knownTitle: string | undefined,
 ): Promise<CinemetaMeta | null> => {
+  const native = getNativeCinemeta();
+  if (native?.fetchMatchingCinemetaMeta) {
+    if (!imdbId || !imdbId.startsWith('tt')) return null;
+    const mediaType = type === 'series' ? 'series' : 'movie';
+    const cached = metaCache.get(keyFor(imdbId, mediaType));
+    if (cached) {
+      return titlesAgree(cached.name, knownTitle || '') ? cached : null;
+    }
+    const meta: CinemetaMeta | null = await native.fetchMatchingCinemetaMeta(
+      imdbId,
+      mediaType,
+      knownTitle || '',
+    );
+    rememberMetaFromNative(meta, mediaType);
+    return meta;
+  }
   const meta = await fetchCinemetaMeta(imdbId, type);
   if (!meta) return null;
   return titlesAgree(meta.name, knownTitle || '') ? meta : null;
@@ -275,6 +319,18 @@ export const searchCinemetaCatalog = (
 
   const cached = searchCache.get(key);
   if (cached) return cached;
+
+  const native = getNativeCinemeta();
+  if (native?.searchCinemetaCatalog) {
+    const req = Promise.resolve<CinemetaSearchHit[]>(native.searchCinemetaCatalog(q, type)).catch(
+      () => {
+        searchCache.delete(key);
+        return [] as CinemetaSearchHit[];
+      },
+    );
+    rememberBounded(searchCache, key, req, SEARCH_CACHE_LIMIT);
+    return req;
+  }
 
   const request = fetch(`${CINEMETA_BASE}/catalog/${type}/top/search=${encodeURIComponent(q)}.json`)
     .then((res) => (res.ok ? res.json() : null))
@@ -431,6 +487,12 @@ const pickCinemetaForProviderTitle = async (
 export const findCinemetaMetaForProviderTitle = async (
   query: ProviderTitleQuery,
 ): Promise<CinemetaMeta | null> => {
+  const native = getNativeCinemeta();
+  if (native?.findCinemetaMetaForProviderTitle) {
+    const meta: CinemetaMeta | null = await native.findCinemetaMetaForProviderTitle(query);
+    rememberMetaFromNative(meta, query.type === 'series' ? 'series' : 'movie');
+    return meta;
+  }
   const picked = await pickCinemetaForProviderTitle(query);
   if (!picked) return null;
   return picked.meta ?? fetchCinemetaMeta(picked.hit.imdbId, picked.hit.type);
@@ -480,6 +542,14 @@ const resolveByProviderId = async (input: CinemetaResolveInput): Promise<Cinemet
 export const resolveCinemetaMeta = async (
   input: CinemetaResolveInput,
 ): Promise<CinemetaResolveResult | null> => {
+  const native = getNativeCinemeta();
+  if (native?.resolveCinemetaMeta) {
+    const res: CinemetaResolveResult | null = await native.resolveCinemetaMeta(input);
+    if (res?.meta) {
+      rememberMetaFromNative(res.meta, input.type === 'series' ? 'series' : 'movie');
+    }
+    return res;
+  }
   const byId = await resolveByProviderId(input);
   if (byId) return { meta: byId, source: 'id' };
 
@@ -553,6 +623,14 @@ const heroFromMeta = (meta: CinemetaMeta, source: 'id' | 'title'): CinemetaHeroD
 export const resolveCinemetaHero = async (
   input: CinemetaHeroInput,
 ): Promise<CinemetaHeroData | null> => {
+  const native = getNativeCinemeta();
+  if (native?.resolveCinemetaHero) {
+    try {
+      return await native.resolveCinemetaHero(input);
+    } catch {
+      return null;
+    }
+  }
   try {
     const byId = await resolveByProviderId(input);
     if (byId) return heroFromMeta(byId, 'id');
@@ -593,6 +671,14 @@ export const resolveCinemetaHero = async (
  */
 export const completeCinemetaHero = async (hero: CinemetaHeroData): Promise<CinemetaHeroData> => {
   if (hero.complete || !hero.type) return hero;
+  const native = getNativeCinemeta();
+  if (native?.completeCinemetaHero) {
+    try {
+      return (await native.completeCinemetaHero(hero)) || hero;
+    } catch {
+      return hero;
+    }
+  }
   try {
     const meta = await fetchCinemetaMeta(hero.imdbId, hero.type);
     if (!meta) return hero;
@@ -631,6 +717,11 @@ export const prewarmCinemetaForTitle = (
   title: string | undefined | null,
   type?: string | null,
 ): void => {
+  const native = getNativeCinemeta();
+  if (native?.prewarmCinemetaForTitle) {
+    native.prewarmCinemetaForTitle(title || '', type ?? null);
+    return;
+  }
   const providerTitle = title || '';
   const searchText = toSearchQuery(providerTitle);
   if (!searchText) return;
