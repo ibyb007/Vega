@@ -41,6 +41,7 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
   const [fields, setFields] = useState<SettingsField[]>([]);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState(false);
+  const [runningAction, setRunningAction] = useState<string | null>(null);
 
   const loadSchemaAndValues = useCallback(async () => {
     if (!provider) return;
@@ -56,6 +57,7 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
 
       const initial: Record<string, unknown> = {};
       for (const field of schema) {
+        if (field.type === 'button') continue;
         const raw = providerKvStorage.getString(getScopedKvKey(provider.value, field.key));
         if (raw !== undefined && raw !== null) {
           try {
@@ -92,6 +94,7 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
     // Only touches keys that are shown here, so hidden ones (e.g. skip
     // timings) are never overwritten.
     for (const field of fields) {
+      if (field.type === 'button') continue;
       const value = values[field.key];
       const scopedKey = getScopedKvKey(provider.value, field.key);
       if (value === undefined || value === null || value === '') {
@@ -110,6 +113,7 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
     // the provider, including hidden ones this dialog doesn't own.
     const defaults: Record<string, unknown> = {};
     for (const field of fields) {
+      if (field.type === 'button') continue;
       providerKvStorage.delete(getScopedKvKey(provider.value, field.key));
       if (field.defaultValue !== undefined) defaults[field.key] = field.defaultValue;
     }
@@ -158,6 +162,55 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
               {fields.map((field, fieldIndex) => {
                 const current = values[field.key];
                 const isFirst = fieldIndex === 0;
+
+                if (field.type === 'button') {
+                  const busy = runningAction === field.key;
+                  return (
+                    <TVFocusablePressable
+                      key={field.key}
+                      hasTVPreferredFocus={isFirst}
+                      scaleFocused={1.02}
+                      focusedBorderColor={ACCENT}
+                      borderRadius={12}
+                      onPress={async () => {
+                        if (!provider || runningAction !== null) return;
+                        setRunningAction(field.key);
+                        try {
+                          await providerManager.runSettingsAction({
+                            providerValue: provider.value,
+                            sourceAuthor: provider.source?.author,
+                            key: field.key,
+                          });
+                          ToastAndroid.show('Action completed', ToastAndroid.SHORT);
+                        } catch (error) {
+                          ToastAndroid.show(
+                            error instanceof Error ? error.message : 'Action failed',
+                            ToastAndroid.LONG,
+                          );
+                        } finally {
+                          setRunningAction(null);
+                        }
+                      }}
+                      style={styles.card}
+                    >
+                      {() => (
+                        <View style={styles.toggleRow}>
+                          <View style={styles.flex}>
+                            <Text style={styles.label}>{field.label}</Text>
+                            {field.description ? (
+                              <Text style={styles.desc}>{field.description}</Text>
+                            ) : null}
+                          </View>
+                          <View style={[styles.pill, styles.pillOn]}>
+                            <Text style={[styles.pillText, styles.pillTextOn]}>
+                              {busy ? 'Working…' : field.buttonLabel || 'Run'}
+                            </Text>
+                          </View>
+                        </View>
+                      )}
+                    </TVFocusablePressable>
+                  );
+                }
 
                 if (field.type === 'toggle') {
                   const on = Boolean(current);
