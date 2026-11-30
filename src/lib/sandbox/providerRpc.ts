@@ -7,6 +7,7 @@ import {providerFetch} from './providerFetch';
 import type {RpcOperation, SerializedRequest} from './protocol';
 import {validateProviderUrl} from './urlGuard';
 import {providerKvStorage} from '../storage/StorageService';
+import {getCookieHeader} from '../services/cookieManager';
 
 const MAX_KV_KEY_LENGTH = 256;
 const MAX_KV_VALUE_BYTES = 1_000_000;
@@ -137,6 +138,20 @@ const handleOpenWebView = async (
   return {...result, cookie: result.cookies};
 };
 
+// Existing cookies for a URL as a name -> value map (no browser is opened).
+const handleGetCookies = async (args: any): Promise<Record<string, string>> => {
+  const url = validateProviderUrl(args?.url).toString();
+  const header = await getCookieHeader(url);
+  const map: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0) {
+      map[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+    }
+  }
+  return map;
+};
+
 export const handleProviderRpc = async (
   providerValue: string,
   operation: RpcOperation,
@@ -151,6 +166,9 @@ export const handleProviderRpc = async (
           body: {kind: 'none'},
         }) as SerializedRequest,
       );
+
+    case 'getCookies':
+      return handleGetCookies(args);
 
     case 'getBaseUrl':
       return getBaseUrl(String(args?.providerValue ?? providerValue));
