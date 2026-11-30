@@ -134,14 +134,13 @@ const fetchJson = async (url: string): Promise<any> => {
   }
 };
 
-/** Short, readable changelog lines out of a release body (max 4). */
+/** Formatted changelog lines out of a GitHub release body for the scrollable notes modal. */
 const summariseNotes = (body: string): string => {
   const lines = (body || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => /^[*-]\s+/.test(l) && !l.startsWith('* **'))
-    .map((l) => l.replace(/^[*-]\s+/, '').replace(/\s*\([0-9a-f]{7,}\)\s*$/, ''));
-  return lines.slice(0, 4).map((l) => `• ${l}`).join('\n');
+    .filter((l) => Boolean(l) && !l.startsWith('**Full Changelog**'));
+  return lines.slice(0, 40).join('\n');
 };
 
 /**

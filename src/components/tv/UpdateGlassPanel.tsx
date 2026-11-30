@@ -1,8 +1,11 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   Animated,
+  AppState,
   BackHandler,
   Easing,
+  Modal,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -12,7 +15,6 @@ import LinearGradient from 'react-native-linear-gradient';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import {TVFocusablePressable} from './TVFocusablePressable';
 import useUpdatePanelStore from '../../lib/zustand/updatePanelStore';
-import {NATIVE_RAIL_COLLAPSED_WIDTH} from '../../lib/native/NavRail';
 import {
   cancelUpdateDownload,
   installDownloadedUpdate,
@@ -20,19 +22,18 @@ import {
 } from '../../lib/services/AppUpdater';
 
 /**
- * "Update available" pop-up. Glass styled after tvBuddy's floating-navbar
- * playlist menu: a dark panel at ~30% opacity over a strong blur, large
- * rounded corners, a thin light rim, and soft rounded pill rows/buttons.
+ * Top update banner modeled on NuvioTV's `UpdateBanner` / `UpdateBannerHost`,
+ * keeping Vega's 6-part parallel APK downloader (`AppUpdateModule`) and full-
+ * banner left-to-right sweeping progress fill.
  *
- * Like Nuvio TV's update banner, the panel itself is the progress bar: while
- * the APK downloads, an accent fill sweeps across the whole glass from left
- * to right and the status line reads "Downloading 42%" with size, speed and
- * time left. The same panel then turns into "Download complete" / "Install",
- * or an error with Retry.
+ * Rendered inline at the top of the viewport layout column (never an
+ * absolute/modal overlay over native RecyclerView surfaces), eliminating the
+ * half-screen black clipping issue on Android TV while keeping live content
+ * below accessible via D-pad Down.
  */
 
-// Notes are markdown; the panel shows a short plain-text version (no D-pad
-// scrolling needed). Full notes stay on the release page.
+const ACCENT = '138,92,246';
+
 const toPlainNotes = (notes?: string): string => {
   if (!notes) return '';
   return notes
@@ -43,17 +44,13 @@ const toPlainNotes = (notes?: string): string => {
     .replace(/^\s{0,3}#{1,6}\s*/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '• ')
     .replace(/(\*\*|__|`)/g, '')
+    .replace(/\s*\([0-9a-f]{7,40}\)\s*$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 };
 
-// Clean liquid glass (LiveGlassCard / TVDetailsScreen style): 70% translucent
-// glass panel floating directly over the live screen with no black scrim.
-const GLASS_FILL_OPACITY = 0.70;
-const ACCENT = '138,92,246';
-
 const formatBytes = (n: number): string => {
-  if (!Number.isFinite(n) || n <= 0) return '0 MB';
+  if (!Number.isFinite(n) || n <= 0) return '';
   const mb = n / (1024 * 1024);
   return mb >= 100 ? `${mb.toFixed(0)} MB` : `${mb.toFixed(1)} MB`;
 };
@@ -65,50 +62,89 @@ const formatEta = (seconds: number): string => {
   return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s left`;
 };
 
-const GlassButton = ({
-  label,
+const BannerCircleButton = ({
   icon,
-  primary,
-  preferred,
+  disabled,
   onPress,
+  onFocusChange,
   buttonRef,
   nextFocusLeft,
   nextFocusRight,
   nextFocusUp,
-  nextFocusDown,
 }: {
-  label: string;
   icon: string;
-  primary?: boolean;
-  preferred?: boolean;
+  disabled?: boolean;
   onPress: () => void;
+  onFocusChange?: (focused: boolean) => void;
   buttonRef?: (node: View | null) => void;
   nextFocusLeft?: number;
   nextFocusRight?: number;
   nextFocusUp?: number;
-  nextFocusDown?: number;
+}) => {
+  if (disabled) {
+    return (
+      <View style={[styles.circleBtnInner, styles.circleBtnDisabled]}>
+        <MaterialCommunityIcons name={icon as any} size={20} color="rgba(255,255,255,0.35)" />
+      </View>
+    );
+  }
+  return (
+    <TVFocusablePressable
+      ref={buttonRef}
+      scaleFocused={1.08}
+      focusedBorderColor="#FFFFFF"
+      borderRadius={21}
+      nextFocusLeft={nextFocusLeft}
+      nextFocusRight={nextFocusRight}
+      nextFocusUp={nextFocusUp}
+      onFocusChange={onFocusChange}
+      onPress={onPress}>
+      {({focused}) => (
+        <View style={[styles.circleBtnInner, focused && styles.circleBtnFocused]}>
+          <MaterialCommunityIcons name={icon as any} size={20} color="#FFFFFF" />
+        </View>
+      )}
+    </TVFocusablePressable>
+  );
+};
+
+const BannerPillButton = ({
+  label,
+  icon,
+  preferred,
+  onPress,
+  onFocusChange,
+  buttonRef,
+  nextFocusLeft,
+  nextFocusRight,
+  nextFocusUp,
+}: {
+  label: string;
+  icon?: string;
+  preferred?: boolean;
+  onPress: () => void;
+  onFocusChange?: (focused: boolean) => void;
+  buttonRef?: (node: View | null) => void;
+  nextFocusLeft?: number;
+  nextFocusRight?: number;
+  nextFocusUp?: number;
 }) => (
   <TVFocusablePressable
     ref={buttonRef}
     hasTVPreferredFocus={preferred}
     scaleFocused={1.05}
     focusedBorderColor="#FFFFFF"
-    borderRadius={16}
+    borderRadius={999}
     nextFocusLeft={nextFocusLeft}
     nextFocusRight={nextFocusRight}
     nextFocusUp={nextFocusUp}
-    nextFocusDown={nextFocusDown}
+    onFocusChange={onFocusChange}
     onPress={onPress}
-    style={[styles.btn, primary && styles.btnPrimary]}>
+    style={styles.pillBtn}>
     {({focused}) => (
-      <View
-        style={[
-          styles.btnInner,
-          primary && styles.btnInnerPrimary,
-          focused && (primary ? styles.btnInnerPrimaryFocused : styles.btnInnerFocused),
-        ]}>
-        <MaterialCommunityIcons name={icon as any} size={18} color="#FFFFFF" />
-        <Text style={styles.btnText}>{label}</Text>
+      <View style={[styles.pillBtnInner, focused && styles.pillBtnFocused]}>
+        {icon ? <MaterialCommunityIcons name={icon as any} size={17} color="#FFFFFF" /> : null}
+        <Text style={styles.pillBtnText}>{label}</Text>
       </View>
     )}
   </TVFocusablePressable>
@@ -123,82 +159,130 @@ const UpdateGlassPanel = () => {
   const total = useUpdateStore(s => s.total);
   const speedBps = useUpdateStore(s => s.speedBps);
   const error = useUpdateStore(s => s.error);
+  const releaseSize = useUpdateStore(s => s.release?.apkSize || 0);
 
   const downloading = status === 'downloading';
   const ready = status === 'ready';
   const failed = status === 'error';
 
+  const [notesModalOpen, setNotesModalOpen] = useState(false);
+  const [bannerFocused, setBannerFocused] = useState(false);
+  const notesScrollRef = useRef<ScrollView | null>(null);
+  const notesScrollYRef = useRef(0);
+
   const [handles, setHandles] = useState<{
-    sec?: number;
-    pri?: number;
-    cancel?: number;
+    info?: number;
+    cta?: number;
+    close?: number;
   }>({});
+
   const setSlotHandle = useCallback(
-    (slot: 'sec' | 'pri' | 'cancel', node: View | null) => {
+    (slot: 'info' | 'cta' | 'close', node: View | null) => {
       if (!node) return;
       const h = findNodeHandle(node) ?? undefined;
       setHandles(prev => (prev[slot] === h ? prev : {...prev, [slot]: h}));
     },
     [],
   );
-  const bindSecRef = useCallback((node: View | null) => setSlotHandle('sec', node), [setSlotHandle]);
-  const bindPriRef = useCallback((node: View | null) => setSlotHandle('pri', node), [setSlotHandle]);
-  const bindCancelRef = useCallback((node: View | null) => setSlotHandle('cancel', node), [setSlotHandle]);
+  const bindInfoRef = useCallback((node: View | null) => setSlotHandle('info', node), [setSlotHandle]);
+  const bindCtaRef = useCallback((node: View | null) => setSlotHandle('cta', node), [setSlotHandle]);
+  const bindCloseRef = useCallback((node: View | null) => setSlotHandle('close', node), [setSlotHandle]);
 
   useEffect(() => {
-    if (!panel) setHandles({});
+    if (!panel) {
+      setHandles({});
+      setNotesModalOpen(false);
+      setBannerFocused(false);
+    }
   }, [panel]);
 
-  // Fill width follows progress smoothly between the native 250 ms ticks.
+  // Resume install check cleanly when returning from Android "Unknown apps" settings.
+  useEffect(() => {
+    if (!panel || !ready || !error) return;
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        installDownloadedUpdate();
+      }
+    });
+    return () => sub.remove();
+  }, [panel, ready, error]);
+
+  // Smooth horizontal fill across the entire banner matching NuvioTV's UpdateBanner.
   const fill = useRef(new Animated.Value(0)).current;
-  const target = ready ? 1 : downloading ? progress : 0;
+  const target = ready ? 1 : downloading ? Math.max(0, Math.min(1, progress)) : 0;
   useEffect(() => {
     Animated.timing(fill, {
       toValue: target,
-      duration: target === 0 ? 0 : 300,
+      duration: target === 0 ? 0 : 220,
       easing: Easing.out(Easing.quad),
       useNativeDriver: false,
     }).start();
   }, [fill, target]);
 
-  // Trap hardware Back while the in-window overlay is open.
+  // Back dismisses / cancels when focus is inside the banner, leaving Back free
+  // on underlying screens once the user arrows Down into Home.
   useEffect(() => {
-    if (!panel) return;
+    if (!panel || notesModalOpen || !bannerFocused) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (downloading) cancelUpdateDownload();
       else dismiss();
       return true;
     });
     return () => sub.remove();
-  }, [panel, downloading, dismiss]);
+  }, [panel, notesModalOpen, bannerFocused, downloading, dismiss]);
 
   if (!panel) return null;
+
   const notes = toPlainNotes(panel.notes);
+  const knownSize = total > 0 ? total : releaseSize;
+  const sizeLabel = formatBytes(knownSize);
   const pct = Math.round(Math.min(1, Math.max(0, progress)) * 100);
 
-  let statusLine = `Vega TV ${panel.newVersion} is ready to install.`;
-  let detailLine = '';
+  const headerParts = [`v${panel.newVersion}`];
+  if (sizeLabel) headerParts.push(sizeLabel);
+
+  let subtitle = `Update available (${panel.installedVersion} → ${panel.newVersion})`;
   if (downloading) {
-    statusLine = total > 0 && received > 0 ? `Downloading ${pct}%` : 'Preparing download…';
-    if (total > 0 && received > 0) {
-      const eta = speedBps > 0 ? formatEta((total - received) / speedBps) : '';
-      detailLine = [
-        `${formatBytes(received)} / ${formatBytes(total)}`,
+    if (knownSize > 0 && received > 0) {
+      const eta = speedBps > 0 ? formatEta((knownSize - received) / speedBps) : '';
+      subtitle = [
+        `Downloading ${pct}%`,
+        `${formatBytes(received)} / ${formatBytes(knownSize)}`,
         speedBps > 0 ? `${formatBytes(speedBps)}/s` : '',
         eta,
       ]
         .filter(Boolean)
-        .join('  ·  ');
+        .join(' · ');
+    } else {
+      subtitle = 'Preparing download…';
     }
   } else if (ready) {
-    statusLine = 'Download complete';
-    detailLine = error || 'Tap Install to finish updating.';
+    subtitle = error || 'Download complete — Tap Install to finish updating.';
   } else if (failed) {
-    statusLine = 'Update failed';
-    detailLine = error || 'Something went wrong.';
-  } else if (panel && total > 0) {
-    detailLine = formatBytes(total);
+    subtitle = error || 'Update download failed.';
   }
+
+  const ctaLabel = downloading
+    ? 'Cancel'
+    : ready
+    ? 'Install'
+    : failed
+    ? 'Retry'
+    : 'Download';
+  const ctaIcon = downloading
+    ? 'close'
+    : ready
+    ? 'package-variant-closed'
+    : failed
+    ? 'refresh'
+    : 'download';
+  const onCtaPress = downloading
+    ? cancelUpdateDownload
+    : ready
+    ? () => {
+        installDownloadedUpdate();
+      }
+    : panel.onUpdate;
 
   const fillWidth = fill.interpolate({
     inputRange: [0, 1],
@@ -206,24 +290,12 @@ const UpdateGlassPanel = () => {
   });
 
   return (
-    <View style={styles.scrim}>
-      <View style={styles.glass}>
-        <LinearGradient
-          pointerEvents="none"
-          colors={[
-            'rgba(255,255,255,0.22)',
-            'rgba(138,92,246,0.08)',
-            'rgba(255,255,255,0.06)',
-          ]}
-          start={{x: 0, y: 0}}
-          end={{x: 1, y: 1}}
-          style={StyleSheet.absoluteFill}
-        />
-
-        {/* Download progress: the glass fills left to right. */}
+    <View style={styles.bannerHost}>
+      <View style={styles.bannerContainer}>
+        {/* Sweeping gradient fill across the full banner while downloading multi-part chunks. */}
         <Animated.View pointerEvents="none" style={[styles.fillClip, {width: fillWidth}]}>
           <LinearGradient
-            colors={[`rgba(${ACCENT},0.46)`, 'rgba(167,139,250,0.32)']}
+            colors={[`rgba(${ACCENT},0.55)`, 'rgba(167,139,250,0.34)']}
             start={{x: 0, y: 0}}
             end={{x: 1, y: 0}}
             style={StyleSheet.absoluteFill}
@@ -231,192 +303,155 @@ const UpdateGlassPanel = () => {
           <View style={styles.fillEdge} />
         </Animated.View>
 
-        {/* Specular liquid-glass top edge and outer rim. */}
-        <View pointerEvents="none" style={styles.topEdge} />
-        <View pointerEvents="none" style={styles.rim} />
+        <View style={styles.row}>
+          {ready ? (
+            <View style={styles.readyBadge}>
+              <MaterialCommunityIcons name="check" size={18} color="#FFFFFF" />
+            </View>
+          ) : (
+            <MaterialCommunityIcons
+              name={failed ? 'alert-circle-outline' : 'cloud-download-outline'}
+              size={26}
+              color={failed ? '#FCA5A5' : '#FFFFFF'}
+              style={styles.leadIcon}
+            />
+          )}
 
-          <View style={styles.header}>
-            <View style={styles.iconBubble}>
-              <MaterialCommunityIcons
-                name={
-                  failed
-                    ? 'alert-circle-outline'
-                    : ready
-                    ? 'check-circle-outline'
-                    : 'cloud-download-outline'
-                }
-                size={22}
-                color="#FFFFFF"
-              />
-            </View>
-            <View style={styles.headerText}>
-              <Text style={styles.title}>
-                {downloading ? 'Updating Vega TV' : ready ? 'Ready to install' : 'Update available'}
+          <View style={styles.textCol}>
+            <View style={styles.titleRow}>
+              <Text numberOfLines={1} style={styles.headline}>
+                {headerParts.join(' • ')}
               </Text>
-              <View style={styles.versionRow}>
-                <Text style={styles.versionOld}>{panel.installedVersion}</Text>
-                <MaterialCommunityIcons name="arrow-right" size={16} color="#E5E7EB" />
-                <Text style={styles.versionNew}>{panel.newVersion}</Text>
-                {panel.prerelease ? (
-                  <View style={styles.tag}>
-                    <Text style={styles.tagText}>CANARY</Text>
-                  </View>
-                ) : null}
-              </View>
+              {panel.prerelease ? (
+                <View style={styles.tag}>
+                  <Text style={styles.tagText}>CANARY</Text>
+                </View>
+              ) : null}
             </View>
+            <Text numberOfLines={2} style={[styles.subtitle, failed && styles.subtitleError]}>
+              {subtitle}
+            </Text>
           </View>
 
-          <View pointerEvents="none" style={styles.divider} />
+          <BannerCircleButton
+            buttonRef={bindInfoRef}
+            icon="information-outline"
+            disabled={!notes}
+            nextFocusLeft={handles.info}
+            nextFocusRight={handles.cta}
+            nextFocusUp={handles.info}
+            onFocusChange={setBannerFocused}
+            onPress={() => {
+              notesScrollYRef.current = 0;
+              setNotesModalOpen(true);
+            }}
+          />
 
-          <View style={styles.statusBlock}>
-            <Text style={styles.statusLine}>{statusLine}</Text>
-            {detailLine ? (
-              <Text style={[styles.detailLine, failed && styles.detailError]}>{detailLine}</Text>
-            ) : null}
-          </View>
+          <BannerPillButton
+            buttonRef={bindCtaRef}
+            label={ctaLabel}
+            icon={ctaIcon}
+            preferred
+            nextFocusLeft={notes ? handles.info : handles.cta}
+            nextFocusRight={!downloading ? handles.close : handles.cta}
+            nextFocusUp={handles.cta}
+            onFocusChange={setBannerFocused}
+            onPress={onCtaPress}
+          />
 
-          {notes && !downloading ? (
-            <View style={styles.notes}>
-              <Text numberOfLines={4} style={styles.notesText}>
-                {notes}
-              </Text>
-            </View>
+          {!downloading ? (
+            <BannerCircleButton
+              buttonRef={bindCloseRef}
+              icon="close"
+              nextFocusLeft={handles.cta}
+              nextFocusRight={handles.close}
+              nextFocusUp={handles.close}
+              onFocusChange={setBannerFocused}
+              onPress={dismiss}
+            />
           ) : null}
+        </View>
 
-          <View style={styles.actions}>
-            {downloading ? (
-              <GlassButton
-                buttonRef={bindCancelRef}
-                label="Cancel"
-                icon="close"
-                preferred
-                nextFocusLeft={handles.cancel}
-                nextFocusRight={handles.cancel}
-                nextFocusUp={handles.cancel}
-                nextFocusDown={handles.cancel}
-                onPress={cancelUpdateDownload}
-              />
-            ) : ready ? (
-              <>
-                <GlassButton
-                  buttonRef={bindSecRef}
-                  label="Close"
-                  icon="close"
-                  nextFocusLeft={handles.sec}
-                  nextFocusRight={handles.pri}
-                  nextFocusUp={handles.sec}
-                  nextFocusDown={handles.sec}
-                  onPress={dismiss}
-                />
-                <GlassButton
-                  buttonRef={bindPriRef}
-                  label="Install"
-                  icon="package-variant-closed"
-                  primary
-                  preferred
-                  nextFocusLeft={handles.sec}
-                  nextFocusRight={handles.pri}
-                  nextFocusUp={handles.pri}
-                  nextFocusDown={handles.pri}
-                  onPress={() => {
-                    installDownloadedUpdate();
-                  }}
-                />
-              </>
-            ) : failed ? (
-              <>
-                <GlassButton
-                  buttonRef={bindSecRef}
-                  label="Close"
-                  icon="close"
-                  nextFocusLeft={handles.sec}
-                  nextFocusRight={handles.pri}
-                  nextFocusUp={handles.sec}
-                  nextFocusDown={handles.sec}
-                  onPress={dismiss}
-                />
-                <GlassButton
-                  buttonRef={bindPriRef}
-                  label="Retry"
-                  icon="refresh"
-                  primary
-                  preferred
-                  nextFocusLeft={handles.sec}
-                  nextFocusRight={handles.pri}
-                  nextFocusUp={handles.pri}
-                  nextFocusDown={handles.pri}
-                  onPress={panel.onUpdate}
-                />
-              </>
-            ) : (
-              <>
-                <GlassButton
-                  buttonRef={bindSecRef}
-                  label="Later"
-                  icon="clock-outline"
-                  nextFocusLeft={handles.sec}
-                  nextFocusRight={handles.pri}
-                  nextFocusUp={handles.sec}
-                  nextFocusDown={handles.sec}
-                  onPress={dismiss}
-                />
-                <GlassButton
-                  buttonRef={bindPriRef}
-                  label="Update now"
-                  icon="download"
-                  primary
-                  preferred
-                  nextFocusLeft={handles.sec}
-                  nextFocusRight={handles.pri}
-                  nextFocusUp={handles.pri}
-                  nextFocusDown={handles.pri}
-                  onPress={panel.onUpdate}
-                />
-              </>
-            )}
-          </View>
+        <View pointerEvents="none" style={styles.bottomDivider} />
       </View>
+
+      {/* Scrollable Release Notes Modal matching NuvioTV UpdateReleaseNotesDialog. */}
+      <Modal
+        visible={notesModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setNotesModalOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={styles.modalHeaderText}>
+                <Text style={styles.modalTitle}>Release Notes</Text>
+                <Text style={styles.modalSubtitle}>
+                  Vega TV {panel.newVersion} ({panel.installedVersion} → {panel.newVersion})
+                </Text>
+              </View>
+              <TVFocusablePressable
+                hasTVPreferredFocus
+                scaleFocused={1.06}
+                focusedBorderColor="#FFFFFF"
+                borderRadius={999}
+                onPress={() => setNotesModalOpen(false)}
+                style={styles.modalCloseBtn}>
+                {({focused}) => (
+                  <View style={[styles.modalCloseInner, focused && styles.modalCloseFocused]}>
+                    <Text style={styles.modalCloseText}>Close</Text>
+                  </View>
+                )}
+              </TVFocusablePressable>
+            </View>
+
+            <View style={styles.modalDivider} />
+
+            <ScrollView
+              ref={notesScrollRef}
+              style={styles.notesScroll}
+              contentContainerStyle={styles.notesContent}
+              onScroll={e => {
+                notesScrollYRef.current = e.nativeEvent.contentOffset.y;
+              }}
+              scrollEventThrottle={16}>
+              <TVFocusablePressable
+                scaleFocused={1}
+                focusedBorderColor={`rgba(${ACCENT},0.75)`}
+                borderRadius={12}
+                onPress={() => {
+                  notesScrollRef.current?.scrollTo({
+                    y: notesScrollYRef.current + 120,
+                    animated: true,
+                  });
+                }}>
+                {() => (
+                  <View style={styles.notesBox}>
+                    <Text style={styles.notesBody}>
+                      {notes || 'No release notes provided for this build.'}
+                    </Text>
+                  </View>
+                )}
+              </TVFocusablePressable>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  scrim: {
-    ...StyleSheet.absoluteFillObject,
-    zIndex: 9999,
-    elevation: 24,
-    backgroundColor: 'transparent',
-    alignItems: 'center',
-    justifyContent: 'flex-start',
-    paddingTop: 16,
-    paddingLeft: NATIVE_RAIL_COLLAPSED_WIDTH,
+  bannerHost: {
+    width: '100%',
+    backgroundColor: '#13131A',
   },
-  glass: {
-    width: 640,
-    maxWidth: '88%',
-    borderRadius: 22,
+  bannerContainer: {
+    width: '100%',
+    minHeight: 74,
+    backgroundColor: '#141520',
+    justifyContent: 'center',
     overflow: 'hidden',
-    paddingHorizontal: 22,
-    paddingVertical: 14,
-    backgroundColor: `rgba(18, 20, 32, ${GLASS_FILL_OPACITY})`,
-    elevation: 16,
-    shadowColor: '#000000',
-    shadowOffset: {width: 0, height: 10},
-    shadowOpacity: 0.45,
-    shadowRadius: 24,
-  },
-  topEdge: {
-    position: 'absolute',
-    top: 0,
-    left: 22,
-    right: 22,
-    height: 1,
-    backgroundColor: 'rgba(255,255,255,0.55)',
-  },
-  divider: {
-    height: 1,
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    marginBottom: 10,
   },
   fillClip: {
     position: 'absolute',
@@ -431,37 +466,42 @@ const styles = StyleSheet.create({
     bottom: 0,
     right: 0,
     width: 2,
-    backgroundColor: 'rgba(255,255,255,0.55)',
+    backgroundColor: 'rgba(255,255,255,0.65)',
   },
-  rim: {
-    ...StyleSheet.absoluteFillObject,
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.28)',
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 28,
+    paddingVertical: 10,
+    gap: 12,
   },
-  header: {flexDirection: 'row', alignItems: 'center', marginBottom: 10},
-  iconBubble: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+  leadIcon: {
+    flexShrink: 0,
+  },
+  readyBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#22C55E',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.32)',
-    marginRight: 12,
+    flexShrink: 0,
   },
-  headerText: {flex: 1},
-  title: {
+  textCol: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headline: {
     color: '#FFFFFF',
-    fontSize: 21,
-    fontWeight: '800',
-    textShadowColor: 'rgba(0,0,0,0.35)',
-    textShadowRadius: 6,
+    fontSize: 16,
+    fontWeight: '700',
+    flexShrink: 1,
   },
-  versionRow: {flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2},
-  versionOld: {color: '#E5E7EB', fontSize: 13, fontWeight: '600'},
-  versionNew: {color: '#FFFFFF', fontSize: 13, fontWeight: '800'},
   tag: {
     backgroundColor: 'rgba(250, 204, 21, 0.22)',
     borderColor: 'rgba(250, 204, 21, 0.55)',
@@ -469,60 +509,144 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     paddingHorizontal: 6,
     paddingVertical: 1,
-    marginLeft: 4,
   },
-  tagText: {color: '#FDE68A', fontSize: 10, fontWeight: '800', letterSpacing: 0.6},
-  statusBlock: {marginBottom: 0},
-  statusLine: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-    textShadowColor: 'rgba(0,0,0,0.35)',
-    textShadowRadius: 6,
+  tagText: {
+    color: '#FDE68A',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.6,
   },
-  detailLine: {color: '#E5E7EB', fontSize: 12, marginTop: 2},
-  detailError: {color: '#FCA5A5'},
-  notes: {
-    marginTop: 8,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    backgroundColor: 'rgba(255,255,255,0.07)',
+  subtitle: {
+    color: '#D1D5DB',
+    fontSize: 13,
+    marginTop: 2,
+  },
+  subtitleError: {
+    color: '#FCA5A5',
+  },
+  circleBtnInner: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.10)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    borderColor: 'rgba(255,255,255,0.16)',
   },
-  notesText: {
-    color: '#F3F4F6',
-    fontSize: 12,
-    lineHeight: 17,
-    textShadowColor: 'rgba(0,0,0,0.3)',
-    textShadowRadius: 4,
+  circleBtnFocused: {
+    backgroundColor: `rgba(${ACCENT},0.75)`,
+    borderColor: '#FFFFFF',
   },
-  actions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 12,
-    marginTop: 12,
+  circleBtnDisabled: {
+    opacity: 0.45,
   },
-  btn: {overflow: 'hidden', minWidth: 124},
-  btnPrimary: {minWidth: 154},
-  btnInner: {
+  pillBtn: {
+    overflow: 'hidden',
+  },
+  pillBtnInner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    paddingVertical: 9,
     paddingHorizontal: 18,
-    borderRadius: 16,
-    overflow: 'hidden',
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: `rgba(${ACCENT},0.72)`,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+  },
+  pillBtnFocused: {
+    backgroundColor: `rgba(${ACCENT},0.98)`,
+    borderColor: '#FFFFFF',
+  },
+  pillBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  bottomDivider: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 1,
     backgroundColor: 'rgba(255,255,255,0.14)',
   },
-  btnInnerFocused: {backgroundColor: 'rgba(255,255,255,0.26)'},
-  btnInnerPrimary: {
-    backgroundColor: `rgba(${ACCENT},0.42)`,
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
   },
-  btnInnerPrimaryFocused: {backgroundColor: `rgba(${ACCENT},0.72)`},
-  btnText: {color: '#FFFFFF', fontSize: 14, fontWeight: '800'},
+  modalCard: {
+    width: 640,
+    maxWidth: '88%',
+    maxHeight: '80%',
+    backgroundColor: '#161722',
+    borderRadius: 18,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  modalHeaderText: {
+    flex: 1,
+  },
+  modalTitle: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  modalSubtitle: {
+    color: '#9CA3AF',
+    fontSize: 13,
+    marginTop: 2,
+  },
+  modalCloseBtn: {
+    overflow: 'hidden',
+  },
+  modalCloseInner: {
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  modalCloseFocused: {
+    backgroundColor: `rgba(${ACCENT},0.88)`,
+  },
+  modalCloseText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  modalDivider: {
+    height: 1,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    marginVertical: 14,
+  },
+  notesScroll: {
+    flexGrow: 0,
+    maxHeight: 360,
+  },
+  notesContent: {
+    paddingBottom: 6,
+  },
+  notesBox: {
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    borderRadius: 12,
+    padding: 16,
+  },
+  notesBody: {
+    color: '#E5E7EB',
+    fontSize: 14,
+    lineHeight: 22,
+  },
 });
 
 export default UpdateGlassPanel;

@@ -447,102 +447,115 @@ export default function App() {
                     }}
                     onClose={() => closeActiveStream(activeStream)}
                   />
-                ) : selectedItem ? (
-                  <TVDetailsScreen
-                    item={selectedItem}
-                    onBack={() => setSelectedItem(null)}
-                    onPlayStream={(streamUrl, title, extraMeta) =>
-                      setActiveStream({
-                        url: streamUrl,
-                        title: title || selectedItem.title,
-                        posterUrl: selectedItem.image || selectedItem.poster,
-                        itemLink: selectedItem.link,
-                        providerValue: selectedItem.provider || currentProvider?.value,
-                        ...extraMeta,
-                      })
-                    }
-                  />
                 ) : (
-                  <View style={styles.layout}>
-                    <View style={[styles.viewport, onDiscoverPage2 && styles.viewportNoRail]}>
-                      {currentRoute === 'home' && (
-                        <TVHomeScreen
-                          onNavigateRoute={navigateTo}
-                          onSelectItem={(item) => setSelectedItem(item)}
-                          onOpenDiscoverItem={handleOpenDiscoverItem}
-                          onRegisterBackHandler={handleRegisterBackHandler('home')}
-                          onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('home')}
-                          onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('home')}
-                          resetFocusOnMount={consumeRouteFocusReset('home')}
-                        />
-                      )}
-
-                      {currentRoute === 'search' && (
-                        <TVSearch
-                          onSelectItem={(item) => setSelectedItem(item)}
-                          onRegisterBackHandler={handleRegisterBackHandler('search')}
-                          onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('search')}
-                          onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('search')}
-                          resetFocusOnMount={consumeRouteFocusReset('search')}
-                        />
-                      )}
-
-                      {currentRoute === 'discover' && (
-                        <TVDiscoverScreen
-                          onNavigateRoute={navigateTo}
-                          onSelectItem={(item) => setSelectedItem(item)}
-                          onPlayStream={(streamUrl, title, extraMeta) => {
+                  <View style={styles.bannerHostColumn}>
+                    <View
+                      style={[
+                        styles.bannerSlot,
+                        !selectedItem && !onDiscoverPage2 && styles.bannerSlotWithRail,
+                      ]}
+                    >
+                      <UpdateGlassPanel />
+                    </View>
+                    <View style={styles.bannerContent}>
+                      {selectedItem ? (
+                        <TVDetailsScreen
+                          item={selectedItem}
+                          onBack={() => setSelectedItem(null)}
+                          onPlayStream={(streamUrl, title, extraMeta) =>
                             setActiveStream({
                               url: streamUrl,
-                              title: title || extraMeta?.itemLink || 'Unknown',
-                              providerValue: extraMeta?.providerValue || currentProvider?.value,
+                              title: title || selectedItem.title,
+                              posterUrl: selectedItem.image || selectedItem.poster,
+                              itemLink: selectedItem.link,
+                              providerValue: selectedItem.provider || currentProvider?.value,
                               ...extraMeta,
-                            });
-                          }}
-                          onResultsModeChange={setDiscoverPage2Open}
-                          onRegisterBackHandler={handleRegisterBackHandler('discover')}
-                          onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('discover')}
-                          onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('discover')}
-                          resetFocusOnMount={consumeRouteFocusReset('discover')}
+                            })
+                          }
                         />
-                      )}
+                      ) : (
+                        <View style={styles.layout}>
+                          <View style={[styles.viewport, onDiscoverPage2 && styles.viewportNoRail]}>
+                            {currentRoute === 'home' && (
+                              <TVHomeScreen
+                                onNavigateRoute={navigateTo}
+                                onSelectItem={(item) => setSelectedItem(item)}
+                                onOpenDiscoverItem={handleOpenDiscoverItem}
+                                onRegisterBackHandler={handleRegisterBackHandler('home')}
+                                onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('home')}
+                                onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('home')}
+                                resetFocusOnMount={consumeRouteFocusReset('home')}
+                              />
+                            )}
 
-                      {currentRoute === 'sources' && (
-                        <TVSourceSelectScreen
-                          onNavigateHome={() => navigateTo('home')}
-                          onNavigateAddons={() => navigateTo('addons')}
-                          onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('sources')}
-                          onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('sources')}
-                          resetFocusOnMount={consumeRouteFocusReset('sources')}
-                        />
-                      )}
+                            {currentRoute === 'search' && (
+                              <TVSearch
+                                onSelectItem={(item) => setSelectedItem(item)}
+                                onRegisterBackHandler={handleRegisterBackHandler('search')}
+                                onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('search')}
+                                onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('search')}
+                                resetFocusOnMount={consumeRouteFocusReset('search')}
+                              />
+                            )}
 
-                      {currentRoute === 'addons' && (
-                        <Extensions
-                          navigation={{
-                            navigate: (screen: string) => navigateTo(screen.toLowerCase() as any),
-                            goBack: () => navigateTo('home'),
-                          } as any}
-                          route={{} as any}
-                          onRegisterBackHandler={handleRegisterBackHandler('addons')}
-                          onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('addons')}
-                          onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('addons')}
-                          resetFocusOnMount={consumeRouteFocusReset('addons')}
-                        />
-                      )}
+                            {currentRoute === 'discover' && (
+                              <TVDiscoverScreen
+                                onNavigateRoute={navigateTo}
+                                onSelectItem={(item) => setSelectedItem(item)}
+                                onPlayStream={(streamUrl, title, extraMeta) => {
+                                  setActiveStream({
+                                    url: streamUrl,
+                                    title: title || extraMeta?.itemLink || 'Unknown',
+                                    providerValue: extraMeta?.providerValue || currentProvider?.value,
+                                    ...extraMeta,
+                                  });
+                                }}
+                                onResultsModeChange={setDiscoverPage2Open}
+                                onRegisterBackHandler={handleRegisterBackHandler('discover')}
+                                onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('discover')}
+                                onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('discover')}
+                                resetFocusOnMount={consumeRouteFocusReset('discover')}
+                              />
+                            )}
 
-                      {currentRoute === 'settings' && (
-                        <TVSettingsScreen
-                          onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('settings')}
-                          onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('settings')}
-                          resetFocusOnMount={consumeRouteFocusReset('settings')}
-                        />
+                            {currentRoute === 'sources' && (
+                              <TVSourceSelectScreen
+                                onNavigateHome={() => navigateTo('home')}
+                                onNavigateAddons={() => navigateTo('addons')}
+                                onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('sources')}
+                                onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('sources')}
+                                resetFocusOnMount={consumeRouteFocusReset('sources')}
+                              />
+                            )}
+
+                            {currentRoute === 'addons' && (
+                              <Extensions
+                                navigation={{
+                                  navigate: (screen: string) => navigateTo(screen.toLowerCase() as any),
+                                  goBack: () => navigateTo('home'),
+                                } as any}
+                                route={{} as any}
+                                onRegisterBackHandler={handleRegisterBackHandler('addons')}
+                                onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('addons')}
+                                onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('addons')}
+                                resetFocusOnMount={consumeRouteFocusReset('addons')}
+                              />
+                            )}
+
+                            {currentRoute === 'settings' && (
+                              <TVSettingsScreen
+                                onRegisterEntryHandleGetter={handleRegisterEntryHandleGetter('settings')}
+                                onRegisterReturnFocusTrigger={handleRegisterReturnFocusTrigger('settings')}
+                                resetFocusOnMount={consumeRouteFocusReset('settings')}
+                              />
+                            )}
+                          </View>
+                        </View>
                       )}
                     </View>
                   </View>
                 )}
 
-                <UpdateGlassPanel />
                 <ProviderSandboxHost />
               </View>
             </QueryClientProvider>
@@ -559,6 +572,24 @@ const styles = StyleSheet.create({
     width: SCREEN_WIDTH,
     height: SCREEN_HEIGHT,
     backgroundColor: '#0A0A0E',
+  },
+  bannerHostColumn: {
+    flex: 1,
+    flexDirection: 'column',
+    width: '100%',
+    height: '100%',
+  },
+  bannerSlot: {
+    width: '100%',
+    flexShrink: 0,
+  },
+  bannerSlotWithRail: {
+    paddingLeft: NATIVE_RAIL_COLLAPSED_WIDTH,
+  },
+  bannerContent: {
+    flex: 1,
+    width: '100%',
+    overflow: 'hidden',
   },
   layout: {
     flex: 1,
