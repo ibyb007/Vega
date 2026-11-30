@@ -9,6 +9,7 @@ import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -129,6 +130,153 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     }
 
+    private var currentResizeModeName: String = "contain"
+
+    private val overlayListener = object : VegaOverlayListener {
+        override fun onTogglePlayPause(nextPaused: Boolean) {
+            setPausedProp(nextPaused)
+            dispatchEvent(
+                "onVegaTogglePause",
+                Arguments.createMap().apply { putBoolean("paused", nextPaused) },
+            )
+        }
+
+        override fun onUserSeek(targetSeconds: Double) {
+            seekToSeconds(targetSeconds)
+            dispatchEvent(
+                "onVegaUserSeek",
+                Arguments.createMap().apply { putDouble("currentTime", targetSeconds) },
+            )
+        }
+
+        override fun onResizeModeChanged(mode: String) {
+            setResizeModeProp(mode)
+            dispatchEvent(
+                "onVegaResizeMode",
+                Arguments.createMap().apply { putString("resizeMode", mode) },
+            )
+        }
+
+        override fun onSelectAudioTrack(index: Int, language: String, title: String) {
+            selectedAudioTrack = VegaTrackSelection("index", index.toString())
+            if (player != null && trackSelector != null) {
+                applyTrackSelection(C.TRACK_TYPE_AUDIO, selectedAudioTrack)
+            }
+            dispatchEvent(
+                "onVegaSelectAudio",
+                Arguments.createMap().apply {
+                    putInt("index", index)
+                    putString("language", language)
+                    putString("title", title)
+                },
+            )
+        }
+
+        override fun onSelectTextTrack(index: Int, disabled: Boolean) {
+            selectedTextTrack = if (disabled || index < 0) {
+                VegaTrackSelection("disabled", null)
+            } else {
+                VegaTrackSelection("index", index.toString())
+            }
+            if (player != null && trackSelector != null) {
+                applyTrackSelection(C.TRACK_TYPE_TEXT, selectedTextTrack)
+            }
+            dispatchEvent(
+                "onVegaSelectText",
+                Arguments.createMap().apply {
+                    putInt("index", index)
+                    putBoolean("disabled", disabled)
+                },
+            )
+        }
+
+        override fun onSelectVideoTrack(mode: String, index: Int) {
+            selectedVideoTrack = if (mode == "auto" || index < 0) {
+                VegaTrackSelection("auto", null)
+            } else {
+                VegaTrackSelection("index", index.toString())
+            }
+            if (player != null && trackSelector != null) {
+                applyTrackSelection(C.TRACK_TYPE_VIDEO, selectedVideoTrack)
+            }
+            dispatchEvent(
+                "onVegaSelectVideo",
+                Arguments.createMap().apply {
+                    putString("mode", mode)
+                    putInt("index", index)
+                },
+            )
+        }
+
+        override fun onLoadSubtitleAddon(addonId: String) {
+            dispatchEvent(
+                "onVegaLoadSubtitleAddon",
+                Arguments.createMap().apply { putString("addonId", addonId) },
+            )
+        }
+
+        override fun onSelectAddonSubtitle(addonId: String, index: Int) {
+            dispatchEvent(
+                "onVegaSelectAddonSubtitle",
+                Arguments.createMap().apply {
+                    putString("addonId", addonId)
+                    putInt("index", index)
+                },
+            )
+        }
+
+        override fun onSelectServer(index: Int) {
+            dispatchEvent(
+                "onVegaSelectServer",
+                Arguments.createMap().apply { putInt("index", index) },
+            )
+        }
+
+        override fun onSelectQualitySource(index: Int) {
+            dispatchEvent(
+                "onVegaSelectQualitySource",
+                Arguments.createMap().apply { putInt("index", index) },
+            )
+        }
+
+        override fun onAction(action: String) {
+            dispatchEvent(
+                "onVegaPlayerAction",
+                Arguments.createMap().apply { putString("action", action) },
+            )
+        }
+
+        override fun onVisibilityChanged(controlsVisible: Boolean, dialogOpen: Boolean) {
+            dispatchEvent(
+                "onVegaControlsVisibility",
+                Arguments.createMap().apply {
+                    putBoolean("controlsVisible", controlsVisible)
+                    putBoolean("dialogOpen", dialogOpen)
+                },
+            )
+        }
+
+        override fun onRequestPlayerRelayout() {
+            post(layoutRunnable)
+        }
+    }
+
+    private val overlayView: VegaPlayerOverlayView = VegaPlayerOverlayView(reactContext, overlayListener).apply {
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+    }
+
+    // Native HUD metadata cache
+    private var mediaTitleMeta: String = ""
+    private var hasNextEpisodeMeta: Boolean = false
+    private var hasEpisodesMeta: Boolean = false
+    private var audioBoostProfileMeta: String = "off"
+    private var selectedSourceQualityLabelMeta: String = ""
+    private var activeMediaUrlMeta: String = ""
+    private var serverOptionsMeta: List<VegaOverlayOption> = emptyList()
+    private var qualityOptionsMeta: List<VegaOverlayOption> = emptyList()
+    private var subtitleAddonsMeta: List<VegaSubtitleAddonEntry> = emptyList()
+    private var addonSubtitlesStateMeta: VegaAddonSubtitlesState = VegaAddonSubtitlesState()
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioBoost = VegaAudioBoost()
 
@@ -177,16 +325,21 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
     private val progressRunnable = object : Runnable {
         override fun run() {
             val p = player ?: return
-            if (p.playbackState == Player.STATE_READY && p.isPlaying) {
-                emitProgress(p)
+            if (p.playbackState == Player.STATE_READY) {
+                syncOverlayPlaybackState(p)
+                if (p.isPlaying) {
+                    emitProgress(p)
+                }
             }
             mainHandler.postDelayed(this, progressIntervalMs.coerceAtLeast(100L))
         }
     }
 
     init {
+        descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         addView(playerView)
         addView(subtitleOverlay)
+        addView(overlayView)
         reactContext.addLifecycleEventListener(this)
     }
 
@@ -252,11 +405,13 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
     }
 
     fun setResizeModeProp(mode: String?) {
-        playerView.resizeMode = when (mode) {
+        currentResizeModeName = mode?.takeIf { it.isNotBlank() } ?: "contain"
+        playerView.resizeMode = when (currentResizeModeName) {
             "cover" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             "stretch" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
+        pushOverlayMetadata()
         post(layoutRunnable)
     }
 
@@ -264,6 +419,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         isPaused = paused
         player?.playWhenReady = !paused
         updateKeepScreenOn()
+        player?.let { syncOverlayPlaybackState(it) }
     }
 
     fun setPlayInBackgroundProp(enabled: Boolean) {
@@ -336,6 +492,177 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         val p = player ?: return
         val targetMs = (seconds * 1000.0).toLong().coerceAtLeast(0L)
         p.seekTo(targetMs)
+        syncOverlayPlaybackState(p)
+    }
+
+    fun setNativeControlsProp(enabled: Boolean) {
+        overlayView.nativeControlsEnabled = enabled
+        if (enabled && !overlayView.overlaySuppressed) {
+            overlayView.post { overlayView.requestPlayerFocusIfUnfocused() }
+        }
+        post(layoutRunnable)
+    }
+
+    fun setOverlaySuppressedProp(suppressed: Boolean) {
+        overlayView.overlaySuppressed = suppressed
+        post(layoutRunnable)
+    }
+
+    fun setMediaTitleProp(title: String?) {
+        mediaTitleMeta = title.orEmpty()
+        pushOverlayMetadata()
+    }
+
+    fun setHasNextEpisodeProp(hasNext: Boolean) {
+        hasNextEpisodeMeta = hasNext
+        pushOverlayMetadata()
+    }
+
+    fun setHasEpisodesProp(hasEpisodes: Boolean) {
+        hasEpisodesMeta = hasEpisodes
+        pushOverlayMetadata()
+    }
+
+    fun setAudioBoostProfileProp(profile: String?) {
+        audioBoostProfileMeta = profile?.takeIf { it.isNotBlank() } ?: "off"
+        pushOverlayMetadata()
+    }
+
+    fun setSelectedSourceQualityLabelProp(label: String?) {
+        selectedSourceQualityLabelMeta = label.orEmpty()
+        pushOverlayMetadata()
+    }
+
+    fun setActiveMediaUrlProp(url: String?) {
+        activeMediaUrlMeta = url.orEmpty()
+        pushOverlayMetadata()
+    }
+
+    fun setServerOptionsProp(array: ReadableArray?) {
+        serverOptionsMeta = parseOverlayOptions(array)
+        pushOverlaySourceOptions()
+    }
+
+    fun setQualityOptionsProp(array: ReadableArray?) {
+        qualityOptionsMeta = parseOverlayOptions(array)
+        pushOverlaySourceOptions()
+    }
+
+    fun setSubtitleAddonsProp(array: ReadableArray?) {
+        val list = mutableListOf<VegaSubtitleAddonEntry>()
+        if (array != null) {
+            for (i in 0 until array.size()) {
+                val item = array.getMap(i) ?: continue
+                val id = item.getString("id")?.trim().orEmpty()
+                val name = item.getString("name")?.trim().orEmpty()
+                if (id.isNotEmpty() && name.isNotEmpty()) {
+                    list.add(VegaSubtitleAddonEntry(id = id, name = name))
+                }
+            }
+        }
+        subtitleAddonsMeta = list
+        pushOverlaySourceOptions()
+    }
+
+    fun setAddonSubtitlesStateProp(map: ReadableMap?) {
+        if (map == null) {
+            addonSubtitlesStateMeta = VegaAddonSubtitlesState()
+            pushOverlaySourceOptions()
+            return
+        }
+        val itemsList = mutableListOf<VegaAddonSubtitleItem>()
+        val arr = if (map.hasKey("items") && !map.isNull("items")) map.getArray("items") else null
+        if (arr != null) {
+            for (i in 0 until arr.size()) {
+                val item = arr.getMap(i) ?: continue
+                itemsList.add(
+                    VegaAddonSubtitleItem(
+                        id = item.getString("id") ?: i.toString(),
+                        title = item.getString("title") ?: "Subtitle ${i + 1}",
+                        url = item.getString("url").orEmpty(),
+                    ),
+                )
+            }
+        }
+        addonSubtitlesStateMeta = VegaAddonSubtitlesState(
+            addonId = if (map.hasKey("addonId") && !map.isNull("addonId")) map.getString("addonId") else null,
+            addonName = if (map.hasKey("addonName") && !map.isNull("addonName")) map.getString("addonName") else null,
+            loading = map.hasKey("loading") && !map.isNull("loading") && map.getBoolean("loading"),
+            error = if (map.hasKey("error") && !map.isNull("error")) map.getString("error") else null,
+            items = itemsList,
+            selectedTitle = if (map.hasKey("selectedTitle") && !map.isNull("selectedTitle")) {
+                map.getString("selectedTitle")
+            } else {
+                null
+            },
+        )
+        pushOverlaySourceOptions()
+    }
+
+    fun showControlsCommand() {
+        overlayView.showControls()
+    }
+
+    fun hideControlsCommand() {
+        overlayView.hideControls()
+    }
+
+    fun focusPlayerCommand() {
+        overlayView.requestPlayerFocusIfUnfocused()
+    }
+
+    private fun pushOverlayMetadata() {
+        overlayView.setMetadata(
+            title = mediaTitleMeta,
+            hasNextEpisode = hasNextEpisodeMeta,
+            hasEpisodes = hasEpisodesMeta,
+            audioBoostProfile = audioBoostProfileMeta,
+            resizeMode = currentResizeModeName,
+            selectedQualityLabel = selectedSourceQualityLabelMeta,
+            activeUrl = activeMediaUrlMeta,
+        )
+    }
+
+    private fun pushOverlaySourceOptions() {
+        overlayView.setSourceOptions(
+            servers = serverOptionsMeta,
+            qualities = qualityOptionsMeta,
+            addons = subtitleAddonsMeta,
+            addonState = addonSubtitlesStateMeta,
+        )
+    }
+
+    private fun syncOverlayPlaybackState(p: ExoPlayer) {
+        val dur = if (p.duration != C.TIME_UNSET) p.duration / 1000.0 else 0.0
+        val pos = p.currentPosition.coerceAtLeast(0L) / 1000.0
+        val buf = p.bufferedPosition.coerceAtLeast(0L) / 1000.0
+        overlayView.updatePlaybackState(isPaused, pos, buf, dur)
+    }
+
+    private fun parseOverlayOptions(array: ReadableArray?): List<VegaOverlayOption> {
+        val list = mutableListOf<VegaOverlayOption>()
+        if (array == null) return list
+        for (i in 0 until array.size()) {
+            val map = array.getMap(i) ?: continue
+            val chips = mutableListOf<String>()
+            val chipArr = if (map.hasKey("chips") && !map.isNull("chips")) map.getArray("chips") else null
+            if (chipArr != null) {
+                for (c in 0 until chipArr.size()) {
+                    chipArr.getString(c)?.takeIf { it.isNotBlank() }?.let { chips.add(it) }
+                }
+            }
+            list.add(
+                VegaOverlayOption(
+                    title = map.getString("title") ?: "Option ${i + 1}",
+                    detail = if (map.hasKey("detail") && !map.isNull("detail")) map.getString("detail").orEmpty() else "",
+                    chips = chips,
+                    selected = map.hasKey("selected") && !map.isNull("selected") && map.getBoolean("selected"),
+                    disabled = map.hasKey("disabled") && !map.isNull("disabled") && map.getBoolean("disabled"),
+                    url = if (map.hasKey("url") && !map.isNull("url")) map.getString("url").orEmpty() else "",
+                ),
+            )
+        }
+        return list
     }
 
     // ---- Player creation & source preparation ------------------------------
@@ -580,6 +907,8 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
                         applyTrackSelection(C.TRACK_TYPE_TEXT, selectedTextTrack)
                         emitOnLoad(p)
                     }
+                    syncOverlayPlaybackState(p)
+                    syncOverlayTracks()
                     updateKeepScreenOn()
                 }
                 Player.STATE_ENDED -> {
@@ -605,12 +934,14 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             post(layoutRunnable)
             emitVideoTracks()
+            syncOverlayTracks()
         }
 
         override fun onTracksChanged(tracks: Tracks) {
             emitVideoTracks()
             emitAudioTracks()
             emitTextTracks()
+            syncOverlayTracks()
         }
 
         override fun onCues(cueGroup: CueGroup) {
@@ -704,85 +1035,135 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         )
     }
 
-    // ---- Track Enumeration & Selection -------------------------------------
+    private fun syncOverlayTracks() {
+        overlayView.updateTracks(
+            videos = extractVideoTrackItems(),
+            audios = extractAudioTrackItems(),
+            texts = extractTextTrackItems(),
+        )
+    }
 
-    private fun buildVideoTracksArray(): WritableArray {
-        val p = player ?: return Arguments.createArray()
+    private fun extractVideoTrackItems(): List<VegaTrackItem> {
+        val p = player ?: return emptyList()
         val activeFormat = p.videoFormat
-        val supported = Arguments.createArray()
-        val all = Arguments.createArray()
-
+        val supported = mutableListOf<VegaTrackItem>()
+        val all = mutableListOf<VegaTrackItem>()
         for (group in p.currentTracks.groups) {
             if (group.type != C.TRACK_TYPE_VIDEO) continue
             for (i in 0 until group.length) {
                 val fmt = group.getTrackFormat(i)
-                val active = isSameVideoFormat(fmt, activeFormat)
-                val map = Arguments.createMap().apply {
-                    putInt("index", i)
-                    putInt("width", fmt.width.coerceAtLeast(0))
-                    putInt("height", fmt.height.coerceAtLeast(0))
-                    putInt("bitrate", fmt.bitrate.coerceAtLeast(0))
-                    putBoolean("selected", active)
-                }
-                all.pushMap(map)
+                val item = VegaTrackItem(
+                    index = i,
+                    title = "${fmt.height.coerceAtLeast(0)}p",
+                    language = "",
+                    mimeType = fmt.sampleMimeType ?: "",
+                    bitrate = fmt.bitrate.coerceAtLeast(0),
+                    width = fmt.width.coerceAtLeast(0),
+                    height = fmt.height.coerceAtLeast(0),
+                    selected = isSameVideoFormat(fmt, activeFormat),
+                )
+                all.add(item)
                 if (group.isTrackSupported(i)) {
-                    supported.pushMap(
-                        Arguments.createMap().apply {
-                            putInt("index", i)
-                            putInt("width", fmt.width.coerceAtLeast(0))
-                            putInt("height", fmt.height.coerceAtLeast(0))
-                            putInt("bitrate", fmt.bitrate.coerceAtLeast(0))
-                            putBoolean("selected", active)
-                        },
-                    )
+                    supported.add(item)
                 }
             }
         }
-        return if (supported.size() > 0) supported else all
+        return if (supported.isNotEmpty()) supported else all
     }
 
-    private fun buildAudioTracksArray(): WritableArray {
-        val p = player ?: return Arguments.createArray()
-        val out = Arguments.createArray()
+    private fun extractAudioTrackItems(): List<VegaTrackItem> {
+        val p = player ?: return emptyList()
+        val out = mutableListOf<VegaTrackItem>()
         var flatIndex = 0
         for (group in p.currentTracks.groups) {
             if (group.type != C.TRACK_TYPE_AUDIO) continue
             val fmt = group.getTrackFormat(0)
             val isSelected = (0 until group.length).any { group.isTrackSelected(it) }
-            out.pushMap(
-                Arguments.createMap().apply {
-                    putInt("index", flatIndex)
-                    putString("title", fmt.label ?: fmt.language ?: "Track ${flatIndex + 1}")
-                    putString("language", fmt.language ?: "")
-                    putString("mimeType", fmt.sampleMimeType ?: "")
-                    putInt("bitrate", fmt.bitrate.coerceAtLeast(0))
-                    putBoolean("selected", isSelected)
-                },
+            out.add(
+                VegaTrackItem(
+                    index = flatIndex,
+                    title = fmt.label ?: fmt.language ?: "Track ${flatIndex + 1}",
+                    language = fmt.language ?: "",
+                    mimeType = fmt.sampleMimeType ?: "",
+                    bitrate = fmt.bitrate.coerceAtLeast(0),
+                    selected = isSelected,
+                ),
             )
             flatIndex++
         }
         return out
     }
 
-    private fun buildTextTracksArray(): WritableArray {
-        val p = player ?: return Arguments.createArray()
-        val out = Arguments.createArray()
+    private fun extractTextTrackItems(): List<VegaTrackItem> {
+        val p = player ?: return emptyList()
+        val out = mutableListOf<VegaTrackItem>()
         var flatIndex = 0
         for (group in p.currentTracks.groups) {
             if (group.type != C.TRACK_TYPE_TEXT) continue
             for (i in 0 until group.length) {
                 val fmt = group.getTrackFormat(i)
-                out.pushMap(
-                    Arguments.createMap().apply {
-                        putInt("index", flatIndex)
-                        putString("title", fmt.label ?: fmt.language ?: "Subtitle ${flatIndex + 1}")
-                        putString("language", fmt.language ?: "")
-                        putString("mimeType", fmt.sampleMimeType ?: "")
-                        putBoolean("selected", group.isTrackSelected(i))
-                    },
+                out.add(
+                    VegaTrackItem(
+                        index = flatIndex,
+                        title = fmt.label ?: fmt.language ?: "Subtitle ${flatIndex + 1}",
+                        language = fmt.language ?: "",
+                        mimeType = fmt.sampleMimeType ?: "",
+                        selected = group.isTrackSelected(i),
+                    ),
                 )
                 flatIndex++
             }
+        }
+        return out
+    }
+
+    // ---- Track Enumeration & Selection -------------------------------------
+
+    private fun buildVideoTracksArray(): WritableArray {
+        val out = Arguments.createArray()
+        for (item in extractVideoTrackItems()) {
+            out.pushMap(
+                Arguments.createMap().apply {
+                    putInt("index", item.index)
+                    putInt("width", item.width)
+                    putInt("height", item.height)
+                    putInt("bitrate", item.bitrate)
+                    putBoolean("selected", item.selected)
+                },
+            )
+        }
+        return out
+    }
+
+    private fun buildAudioTracksArray(): WritableArray {
+        val out = Arguments.createArray()
+        for (item in extractAudioTrackItems()) {
+            out.pushMap(
+                Arguments.createMap().apply {
+                    putInt("index", item.index)
+                    putString("title", item.title)
+                    putString("language", item.language)
+                    putString("mimeType", item.mimeType)
+                    putInt("bitrate", item.bitrate)
+                    putBoolean("selected", item.selected)
+                },
+            )
+        }
+        return out
+    }
+
+    private fun buildTextTracksArray(): WritableArray {
+        val out = Arguments.createArray()
+        for (item in extractTextTrackItems()) {
+            out.pushMap(
+                Arguments.createMap().apply {
+                    putInt("index", item.index)
+                    putString("title", item.title)
+                    putString("language", item.language)
+                    putString("mimeType", item.mimeType)
+                    putBoolean("selected", item.selected)
+                },
+            )
         }
         return out
     }

@@ -59,8 +59,34 @@ export interface VegaTrackSelection {
   value?: number | string;
 }
 
+export interface VegaOverlayOption {
+  title: string;
+  detail?: string;
+  chips?: string[];
+  selected?: boolean;
+  disabled?: boolean;
+  url?: string;
+}
+
+export interface VegaSubtitleAddonEntry {
+  id: string;
+  name: string;
+}
+
+export interface VegaAddonSubtitlesState {
+  addonId?: string;
+  addonName?: string;
+  loading: boolean;
+  error?: string;
+  items: { id: string; title: string; url: string }[];
+  selectedTitle?: string;
+}
+
 export interface VegaPlayerRef {
   seek: (timeSec: number) => void;
+  showControls: () => void;
+  hideControls: () => void;
+  focusPlayer: () => void;
 }
 
 export interface VegaPlayerProps {
@@ -82,6 +108,18 @@ export interface VegaPlayerProps {
   audioBoostGain?: number;
   audioBoostMode?: 'cinematic' | '';
   subtitleStyle?: VegaSubtitleStyle;
+  nativeControls?: boolean;
+  overlaySuppressed?: boolean;
+  mediaTitle?: string;
+  hasNextEpisode?: boolean;
+  hasEpisodes?: boolean;
+  audioBoostProfile?: 'off' | 'dialogue' | 'rich' | 'cinematic';
+  selectedSourceQualityLabel?: string;
+  activeMediaUrl?: string;
+  serverOptions?: VegaOverlayOption[];
+  qualityOptions?: VegaOverlayOption[];
+  subtitleAddons?: VegaSubtitleAddonEntry[];
+  addonSubtitlesState?: VegaAddonSubtitlesState;
   onLoad?: (data: any) => void;
   onProgress?: (data: {
     currentTime: number;
@@ -94,6 +132,20 @@ export interface VegaPlayerProps {
   onVideoTracks?: (data: { videoTracks: any[] }) => void;
   onAudioTracks?: (data: { audioTracks: any[] }) => void;
   onTextTracks?: (data: { textTracks: any[] }) => void;
+  onTogglePause?: (data: { paused: boolean }) => void;
+  onUserSeek?: (data: { currentTime: number }) => void;
+  onResizeModeChange?: (data: { resizeMode: ResizeMode }) => void;
+  onSelectAudio?: (data: { index: number; language: string; title: string }) => void;
+  onSelectText?: (data: { index: number; disabled: boolean }) => void;
+  onSelectVideo?: (data: { mode: string; index: number }) => void;
+  onLoadSubtitleAddon?: (data: { addonId: string }) => void;
+  onSelectAddonSubtitle?: (data: { addonId: string; index: number }) => void;
+  onSelectServer?: (data: { index: number }) => void;
+  onSelectQualitySource?: (data: { index: number }) => void;
+  onPlayerAction?: (data: {
+    action: 'nextEpisode' | 'vlc' | 'episodes' | 'cycleAudioBoost' | 'close' | string;
+  }) => void;
+  onControlsVisibility?: (data: { controlsVisible: boolean; dialogOpen: boolean }) => void;
 }
 
 const NativeVegaPlayerView = requireNativeComponent<any>('VegaPlayerView');
@@ -111,6 +163,21 @@ export const VegaPlayer = forwardRef<VegaPlayerRef, VegaPlayerProps>((props, ref
       if (node == null) return;
       UIManager.dispatchViewManagerCommand(node, 'seek', [Math.max(0, timeSec)]);
     },
+    showControls() {
+      const node = findNodeHandle(nativeRef.current);
+      if (node == null) return;
+      UIManager.dispatchViewManagerCommand(node, 'showControls', []);
+    },
+    hideControls() {
+      const node = findNodeHandle(nativeRef.current);
+      if (node == null) return;
+      UIManager.dispatchViewManagerCommand(node, 'hideControls', []);
+    },
+    focusPlayer() {
+      const node = findNodeHandle(nativeRef.current);
+      if (node == null) return;
+      UIManager.dispatchViewManagerCommand(node, 'focusPlayer', []);
+    },
   }));
 
   const {
@@ -122,6 +189,18 @@ export const VegaPlayer = forwardRef<VegaPlayerRef, VegaPlayerProps>((props, ref
     onVideoTracks,
     onAudioTracks,
     onTextTracks,
+    onTogglePause,
+    onUserSeek,
+    onResizeModeChange,
+    onSelectAudio,
+    onSelectText,
+    onSelectVideo,
+    onLoadSubtitleAddon,
+    onSelectAddonSubtitle,
+    onSelectServer,
+    onSelectQualitySource,
+    onPlayerAction,
+    onControlsVisibility,
     ...rest
   } = props;
 
@@ -137,6 +216,26 @@ export const VegaPlayer = forwardRef<VegaPlayerRef, VegaPlayerProps>((props, ref
       onVegaVideoTracks={onVideoTracks ? (e: any) => onVideoTracks(e.nativeEvent) : undefined}
       onVegaAudioTracks={onAudioTracks ? (e: any) => onAudioTracks(e.nativeEvent) : undefined}
       onVegaTextTracks={onTextTracks ? (e: any) => onTextTracks(e.nativeEvent) : undefined}
+      onVegaTogglePause={onTogglePause ? (e: any) => onTogglePause(e.nativeEvent) : undefined}
+      onVegaUserSeek={onUserSeek ? (e: any) => onUserSeek(e.nativeEvent) : undefined}
+      onVegaResizeMode={onResizeModeChange ? (e: any) => onResizeModeChange(e.nativeEvent) : undefined}
+      onVegaSelectAudio={onSelectAudio ? (e: any) => onSelectAudio(e.nativeEvent) : undefined}
+      onVegaSelectText={onSelectText ? (e: any) => onSelectText(e.nativeEvent) : undefined}
+      onVegaSelectVideo={onSelectVideo ? (e: any) => onSelectVideo(e.nativeEvent) : undefined}
+      onVegaLoadSubtitleAddon={
+        onLoadSubtitleAddon ? (e: any) => onLoadSubtitleAddon(e.nativeEvent) : undefined
+      }
+      onVegaSelectAddonSubtitle={
+        onSelectAddonSubtitle ? (e: any) => onSelectAddonSubtitle(e.nativeEvent) : undefined
+      }
+      onVegaSelectServer={onSelectServer ? (e: any) => onSelectServer(e.nativeEvent) : undefined}
+      onVegaSelectQualitySource={
+        onSelectQualitySource ? (e: any) => onSelectQualitySource(e.nativeEvent) : undefined
+      }
+      onVegaPlayerAction={onPlayerAction ? (e: any) => onPlayerAction(e.nativeEvent) : undefined}
+      onVegaControlsVisibility={
+        onControlsVisibility ? (e: any) => onControlsVisibility(e.nativeEvent) : undefined
+      }
     />
   );
 });

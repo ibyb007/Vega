@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useEffect } from 'react';
+import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -7,17 +7,18 @@ import {
   ScrollView,
   Image,
   ActivityIndicator,
+  findNodeHandle,
 } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import LinearGradient from 'react-native-linear-gradient';
 import { TVFocusablePressable } from '../components/tv/TVFocusablePressable';
 import { registerRailLeftEdge } from '../lib/tv/registerRailLeftEdge';
 import {
-  LiveGlassCard,
-  LIVE_CARD_WIDTH,
-  LIVE_CARD_HEIGHT,
-  LIVE_CARD_RADIUS,
-} from '../components/tv/LiveGlassCard';
+  VegaBrowse,
+  VegaBrowseItemEvent,
+  VegaBrowseRowPayload,
+  focusVegaBrowse,
+} from '../lib/native/VegaBrowse';
 import { isHorizontalLiveItem } from '../lib/tv/cardLayout';
 import { useTVEntryFocus } from '../lib/tv/useTVEntryFocus';
 import useContentStore from '../lib/zustand/contentStore';
@@ -50,18 +51,13 @@ const getProviderDisplayName = (p: Provider | any): string => {
 // the Search tab and comes back -- same pattern as TVHomeScreen's
 // `lastFocusedKey`.
 let lastFocusedSearchKey: string | null = null;
+let lastSearchBrowseRowKey: string | null = null;
+let lastSearchBrowseCol = 0;
 
 const SUGGESTION_MIN_CHARS = 2;
 const SUGGESTION_DEBOUNCE_MS = 250;
 const MAX_SUGGESTIONS = 6;
 
-// Also module-level (mirrors TVDiscoverScreen's `savedDiscoverState`):
-// selecting a result opens TVDetailsScreen full-screen, which unmounts this
-// whole component (App.tsx swaps its entire content tree while
-// `selectedItem` is set). Without this, coming back from details wiped the
-// query/results/tab/hero back to their initial empty state even though the
-// user never actually left the Search tab -- this keeps that content alive
-// across that round trip so Back genuinely returns to where they were.
 interface SavedSearchState {
   query: string;
   results: SearchResultGroup[];
@@ -82,10 +78,10 @@ export default function TVSearch({
   onRegisterReturnFocusTrigger,
   resetFocusOnMount,
 }: TVSearchProps) {
-  // The TextInput can't take hasTVPreferredFocus, so when the rail hands
-  // focus back and the field was the last thing used, focus it from JS.
-  // (On TV the soft keyboard only opens from OK, not from focus(): RN's
-  // ReactEditText only auto-shows it in touch mode.)
+  const browseHostRef = useRef<View | null>(null);
+  const searchInputRef = useRef<TextInput | null>(null);
+  const tabAllNodeRef = useRef<unknown>(null);
+
   const registerReturnTrigger = useCallback(
     (trigger: (() => void) | null) => {
       if (!trigger) {
@@ -97,28 +93,44 @@ export default function TVSearch({
           searchInputRef.current?.focus();
           return;
         }
+        if (lastFocusedSearchKey === 'browse' && browseHostRef.current) {
+          focusVegaBrowse(browseHostRef.current);
+          return;
+        }
         trigger();
       });
     },
     [onRegisterReturnFocusTrigger]
   );
 
+  const registerEntryGetter = useCallback(
+    (getter: (() => number | null) | null) => {
+      if (!getter) {
+        onRegisterEntryHandleGetter?.(null);
+        return;
+      }
+      onRegisterEntryHandleGetter?.(() => {
+        if (lastFocusedSearchKey === 'browse' && browseHostRef.current) {
+          return findNodeHandle(browseHostRef.current);
+        }
+        return getter();
+      });
+    },
+    [onRegisterEntryHandleGetter]
+  );
+
   const { setItemRef, keyFor } = useTVEntryFocus(
     () => lastFocusedSearchKey,
-    onRegisterEntryHandleGetter,
+    registerEntryGetter,
     registerReturnTrigger,
     resetFocusOnMount,
     () => {
       lastFocusedSearchKey = null;
+      lastSearchBrowseRowKey = null;
+      lastSearchBrowseCol = 0;
     }
   );
-  // `hasTVPreferredFocus` makes Android grab focus the moment the prop turns
-  // true -- on mount *or on any later re-render where it flipped*. Deriving
-  // it from `lastFocusedSearchKey` (which changes on every focus) made
-  // whichever item was last focused re-claim focus on the next re-render,
-  // yanking it away from the search field. Freeze the decision at mount
-  // (plus the refocus nonce used by the rail's return trigger) so it never
-  // flips while the user is typing.
+
   const initialFocusKeyRef = useRef<string | null>(lastFocusedSearchKey);
   const preferFocus = (key: string) =>
     initialFocusKeyRef.current === key || keyFor(key) !== key;
@@ -139,14 +151,6 @@ export default function TVSearch({
     };
   }, []);
 
-  // Keep the header + search bar fully in view when focus lands on them
-  // (the focused TextInput alone is smaller than the bar, so Android's
-  // scroll-into-view left the top of the bar and the title clipped).
-  const scrollRef = useRef<ScrollView | null>(null);
-  const scrollToTop = useCallback(() => {
-    scrollRef.current?.scrollTo({ y: 0, animated: true });
-  }, []);
-
   const [query, setQuery] = useState(savedSearchState?.query ?? '');
   const [isSearching, setIsSearching] = useState(false);
   const [results, setResults] = useState<SearchResultGroup[]>(savedSearchState?.results ?? []);
@@ -158,9 +162,6 @@ export default function TVSearch({
     sourceName?: string;
   } | null>(savedSearchState?.activeHero ?? null);
 
-  // Keep the module-level snapshot in sync with the latest state so it's
-  // ready the instant this screen unmounts (there's no unmount event to
-  // hook into that fires reliably before App.tsx tears the tree down).
   useEffect(() => {
     savedSearchState = { query, results, activeTab, activeHero };
   }, [query, results, activeTab, activeHero]);
@@ -168,16 +169,13 @@ export default function TVSearch({
   const storeProviders = useContentStore((state) => state.installedProviders);
   const setInstalledProviders = useContentStore((state) => state.setInstalledProviders);
   const [activeProviders, setActiveProviders] = useState<Provider[]>([]);
-
-  const searchInputRef = useRef<TextInput | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-
   const [inputFocused, setInputFocused] = useState(false);
+  const [tabAllHandle, setTabAllHandle] = useState<number | null>(null);
+  const [searchInputHandle, setSearchInputHandle] = useState<number | null>(null);
 
-  // ---- Inline IMDb suggestions (same source/behaviour as the mobile app) --
+  // ---- Inline IMDb suggestions ----
   const [suggestions, setSuggestions] = useState<IMDbSuggestion[]>([]);
-  // Keeps the list closed after a submit / pick / clear / restored query
-  // until the user types again.
   const suppressSuggestionsRef = useRef<boolean>(Boolean(savedSearchState?.query));
 
   useEffect(() => {
@@ -204,12 +202,12 @@ export default function TVSearch({
     setQuery(text);
   }, []);
 
-  // Stable ref callback: an inline one re-runs (and re-registers with the
-  // native rail) on every keystroke.
   const setSearchInputRef = useCallback(
     (el: TextInput | null) => {
       searchInputRef.current = el;
       setItemRef('search-bar', el);
+      const tag = el ? findNodeHandle(el) : null;
+      if (tag != null) setSearchInputHandle(tag);
       if (el) registerRailLeftEdge('search', el);
     },
     [setItemRef]
@@ -269,7 +267,7 @@ export default function TVSearch({
         image: item.image || item.poster || item.banner || '',
         link: item.link || item.url || '',
         provider: item.provider || providerValue,
-        providerName: providerName,
+        providerName,
       }));
   };
 
@@ -297,6 +295,9 @@ export default function TVSearch({
       }
       abortControllerRef.current = new AbortController();
 
+      lastSearchBrowseRowKey = null;
+      lastSearchBrowseCol = 0;
+      setActiveTab('all');
       setIsSearching(true);
 
       const initialGroups: SearchResultGroup[] = currentList.map((p) => ({
@@ -378,6 +379,8 @@ export default function TVSearch({
 
   const handleClear = useCallback(() => {
     suppressSuggestionsRef.current = false;
+    lastSearchBrowseRowKey = null;
+    lastSearchBrowseCol = 0;
     setQuery('');
     setSuggestions([]);
     setResults([]);
@@ -402,11 +405,86 @@ export default function TVSearch({
     }
   }, [results, activeHero]);
 
-  const allPosts = results.flatMap((r) => r.posts);
-  const displayResults =
-    activeTab === 'all'
-      ? results
-      : results.filter((r) => r.provider.value === activeTab);
+  const allPosts = useMemo(() => results.flatMap((r) => r.posts), [results]);
+  const displayResults = useMemo(
+    () =>
+      (activeTab === 'all'
+        ? results
+        : results.filter((r) => r.provider.value === activeTab)
+      ).filter((group) => group.isLoading || group.posts.length > 0),
+    [results, activeTab]
+  );
+
+  const displayResultsRef = useRef(displayResults);
+  displayResultsRef.current = displayResults;
+
+  const nativeBrowseRows: VegaBrowseRowPayload[] = useMemo(
+    () =>
+      displayResults.map((group) => ({
+        key: group.provider.value,
+        title: group.providerName,
+        sourceLabel:
+          group.posts.length > 0 ? `${group.posts.length} results` : undefined,
+        loading: group.isLoading && group.posts.length === 0,
+        items: group.posts.map((item: any, pIndex: number) => {
+          const isLive = isHorizontalLiveItem(item, {
+            providerValue: group.provider.value,
+          });
+          return {
+            id: `${group.provider.value}::${item.link || item.id || pIndex}`,
+            title: String(item.title || ''),
+            poster: String(item.image || item.poster || item.banner || ''),
+            cardType: isLive ? ('live' as const) : ('poster' as const),
+            badge: isLive ? String(item.tag || '') : '',
+          };
+        }),
+      })),
+    [displayResults]
+  );
+
+  const bindBrowseRef = useCallback((el: View | null) => {
+    browseHostRef.current = el;
+    if (el && lastFocusedSearchKey === 'browse') {
+      registerRailLeftEdge('search', el);
+    }
+  }, []);
+
+  const handleBrowseItemFocused = useCallback((ev: VegaBrowseItemEvent) => {
+    const group = displayResultsRef.current[ev.rowIndex];
+    const item: any = group?.posts?.[ev.colIndex];
+    if (!group || !item) return;
+
+    lastFocusedSearchKey = 'browse';
+    lastSearchBrowseRowKey = ev.rowKey;
+    lastSearchBrowseCol = ev.colIndex;
+    setActiveHero({
+      title: item.title,
+      backdropUrl: item.image,
+      overview: item.extra || 'Select to browse stream links and episodes.',
+      sourceName: group.providerName,
+    });
+  }, []);
+
+  const handleBrowseItemPress = useCallback(
+    (ev: VegaBrowseItemEvent) => {
+      const group = displayResultsRef.current[ev.rowIndex];
+      const item: any = group?.posts?.[ev.colIndex];
+      if (!group || !item) return;
+
+      lastFocusedSearchKey = 'browse';
+      lastSearchBrowseRowKey = ev.rowKey;
+      lastSearchBrowseCol = ev.colIndex;
+      onSelectItem(item);
+    },
+    [onSelectItem]
+  );
+
+  const handleBrowseFocusChange = useCallback((focused: boolean) => {
+    if (focused && browseHostRef.current) {
+      lastFocusedSearchKey = 'browse';
+      registerRailLeftEdge('search', browseHostRef.current);
+    }
+  }, []);
 
   return (
     <View style={styles.container}>
@@ -431,11 +509,7 @@ export default function TVSearch({
         </View>
       )}
 
-      <ScrollView
-        ref={scrollRef}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
-      >
+      <View style={styles.topSection}>
         <View style={styles.heroMetaWrapper}>
           <View style={styles.heroHeaderRow}>
             <Text numberOfLines={1} style={styles.heroTitle}>
@@ -455,9 +529,6 @@ export default function TVSearch({
         </View>
 
         <View style={styles.header}>
-          {/* A bare TextInput is the one focus target (like the Add Source
-              box, which opens Gboard on a single OK). It used to sit inside
-              a focusable Pressable that fought it for focus. */}
           <View style={[styles.searchBarWrapper, inputFocused && styles.searchBarWrapperFocused]}>
             <MaterialCommunityIcons name="magnify" size={24} color="#8A5CF6" />
             <TextInput
@@ -468,7 +539,9 @@ export default function TVSearch({
               onFocus={() => {
                 lastFocusedSearchKey = 'search-bar';
                 setInputFocused(true);
-                scrollToTop();
+                if (searchInputRef.current) {
+                  registerRailLeftEdge('search', searchInputRef.current);
+                }
               }}
               onBlur={() => setInputFocused(false)}
               placeholder="Search movies, TV shows, anime across all addons..."
@@ -478,15 +551,11 @@ export default function TVSearch({
               autoCapitalize="none"
               autoCorrect={false}
             />
-            {/* Only a real (focusable) button while there is text; an empty
-                same-size spacer otherwise so the layout never shifts and
-                Left from the Search button goes straight to the field. */}
             {query.length > 0 ? (
               <TVFocusablePressable
                 scaleFocused={1.1}
                 focusedBorderColor="#8A5CF6"
                 borderRadius={8}
-                onFocus={scrollToTop}
                 onPress={handleClear}
                 style={styles.clearBtn}
               >
@@ -503,7 +572,6 @@ export default function TVSearch({
             hasTVPreferredFocus={preferFocus('search-submit')}
             onFocus={() => {
               lastFocusedSearchKey = 'search-submit';
-              scrollToTop();
             }}
             scaleFocused={1.05}
             focusedBorderColor="#FFFFFF"
@@ -573,16 +641,28 @@ export default function TVSearch({
                 key={keyFor('tab-all')}
                 ref={(el) => {
                   setItemRef('tab-all', el);
-                  // Fixed first tab in this horizontal bar -- another of the
-                  // screen's left-edge rows once results are showing.
-                  if (el) registerRailLeftEdge('search', el);
+                  tabAllNodeRef.current = el;
+                  const tag = el ? findNodeHandle(el) : null;
+                  if (tag != null) setTabAllHandle(tag);
+                  if (el && lastFocusedSearchKey === 'tab-all') {
+                    registerRailLeftEdge('search', el);
+                  }
                 }}
                 hasTVPreferredFocus={preferFocus('tab-all')}
-                onFocus={() => (lastFocusedSearchKey = 'tab-all')}
+                onFocus={() => {
+                  lastFocusedSearchKey = 'tab-all';
+                  if (tabAllNodeRef.current) {
+                    registerRailLeftEdge('search', tabAllNodeRef.current);
+                  }
+                }}
                 scaleFocused={1.06}
                 focusedBorderColor="#8A5CF6"
                 borderRadius={20}
-                    onPress={() => setActiveTab('all')}
+                onPress={() => {
+                  lastSearchBrowseRowKey = null;
+                  lastSearchBrowseCol = 0;
+                  setActiveTab('all');
+                }}
                 style={[styles.tabItem, activeTab === 'all' && styles.tabItemActive]}
               >
                 {() => (
@@ -603,7 +683,11 @@ export default function TVSearch({
                     scaleFocused={1.06}
                     focusedBorderColor="#8A5CF6"
                     borderRadius={20}
-                    onPress={() => setActiveTab(group.provider.value)}
+                    onPress={() => {
+                      lastSearchBrowseRowKey = group.provider.value;
+                      lastSearchBrowseCol = 0;
+                      setActiveTab(group.provider.value);
+                    }}
                     style={[
                       styles.tabItem,
                       activeTab === group.provider.value && styles.tabItemActive,
@@ -630,7 +714,9 @@ export default function TVSearch({
             </ScrollView>
           </View>
         )}
+      </View>
 
+      <View style={styles.resultsViewport}>
         {activeProviders.length === 0 ? (
           <View style={styles.emptyContainer}>
             <MaterialCommunityIcons name="puzzle-outline" size={64} color="#4B5563" />
@@ -647,111 +733,30 @@ export default function TVSearch({
               Type your query above to search across all {activeProviders.length} active addon scrapers.
             </Text>
           </View>
-        ) : (
-          <View style={styles.resultsWrapper}>
-            {displayResults.map((group) => {
-              if (!group.isLoading && group.posts.length === 0) return null;
-
-              return (
-                <View key={group.provider.value} style={styles.providerSection}>
-                  <View style={styles.sectionHeader}>
-                    <View style={styles.sectionTitleRow}>
-                      <MaterialCommunityIcons name="server-network" size={18} color="#8A5CF6" />
-                      <Text style={styles.sectionTitle}>{group.providerName}</Text>
-                    </View>
-                    {group.isLoading ? (
-                      <ActivityIndicator size="small" color="#8A5CF6" />
-                    ) : (
-                      <Text style={styles.sectionCount}>{group.posts.length} results</Text>
-                    )}
-                  </View>
-
-                  {group.posts.length > 0 ? (
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.horizontalRow}
-                    >
-                      {group.posts.map((item: any, pIndex) => {
-                        const posterKey = `poster-${group.provider.value}-${item.link}-${pIndex}`;
-                        const isLive = isHorizontalLiveItem(item, {
-                          providerValue: group.provider.value,
-                        });
-                        return (
-                          <TVFocusablePressable
-                            key={keyFor(posterKey)}
-                            ref={(el) => {
-                              setItemRef(posterKey, el);
-                              if (pIndex === 0 && el) {
-                                // First poster of this provider's row sits
-                                // at the screen's left edge -- register
-                                // eagerly on mount (race-free) since these
-                                // rows can re-render/reorder as results
-                                // stream in.
-                                registerRailLeftEdge('search', el);
-                              }
-                            }}
-                            hasTVPreferredFocus={preferFocus(posterKey)}
-                            scaleFocused={1.08}
-                            focusedBorderColor="#8A5CF6"
-                            borderRadius={isLive ? LIVE_CARD_RADIUS : 10}
-                            onFocus={() => {
-                              lastFocusedSearchKey = posterKey;
-                              setActiveHero({
-                                title: item.title,
-                                backdropUrl: item.image,
-                                overview: item.extra || 'Select to browse stream links and episodes.',
-                                sourceName: group.providerName,
-                              });
-                            }}
-                            onPress={() => onSelectItem(item)}
-                            style={[
-                              styles.card,
-                              isLive && styles.cardLive,
-                            ]}
-                          >
-                            {({ focused }) => isLive ? (
-                              <LiveGlassCard
-                                title={item.title}
-                                image={item.image}
-                                badge={item.tag}
-                                focused={focused}
-                              />
-                            ) : (
-                              <View style={styles.cardInner}>
-                                <Image
-                                  source={{
-                                    uri:
-                                      item.image ||
-                                      'https://placehold.jp/24/363636/ffffff/200x300.png?text=Vega',
-                                  }}
-                                  style={styles.cardPoster}
-                                  resizeMode="cover"
-                                />
-                                <View style={styles.cardTopSourceBadge}>
-                                  <Text numberOfLines={1} style={styles.cardTopSourceText}>
-                                    {group.providerName}
-                                  </Text>
-                                </View>
-                                {focused && <View style={styles.cardGlow} />}
-                                <View style={styles.cardLabelBottom}>
-                                  <Text numberOfLines={1} style={styles.cardLabelText}>
-                                    {item.title}
-                                  </Text>
-                                </View>
-                              </View>
-                            )}
-                          </TVFocusablePressable>
-                        );
-                      })}
-                    </ScrollView>
-                  ) : null}
-                </View>
-              );
-            })}
+        ) : nativeBrowseRows.length === 0 ? (
+          <View style={styles.emptyContainer}>
+            <MaterialCommunityIcons name="movie-off-outline" size={64} color="#4B5563" />
+            <Text style={styles.emptyTitle}>No Results Found</Text>
+            <Text style={styles.emptySubtitle}>
+              Try a different title or check your installed providers.
+            </Text>
           </View>
+        ) : (
+          <VegaBrowse
+            ref={bindBrowseRef}
+            rows={nativeBrowseRows}
+            selectedRowKey={lastSearchBrowseRowKey ?? undefined}
+            selectedCol={lastSearchBrowseCol}
+            allowExitUp={true}
+            nextFocusUpTag={tabAllHandle ?? searchInputHandle ?? undefined}
+            hasTVPreferredFocus={initialFocusKeyRef.current === 'browse'}
+            onItemFocused={handleBrowseItemFocused}
+            onItemPress={handleBrowseItemPress}
+            onBrowseFocusChange={handleBrowseFocusChange}
+            style={styles.browseGrid}
+          />
         )}
-      </ScrollView>
+      </View>
     </View>
   );
 }
@@ -773,17 +778,14 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-  scrollContent: {
-    // Trimmed from 96 -- see TVDiscoverScreen.tsx's CONTAINER_PADDING_LEFT
-    // comment for why.
+  topSection: {
     paddingLeft: 20,
     paddingRight: 48,
-    paddingTop: 36,
-    paddingBottom: 60,
+    paddingTop: 28,
   },
   heroMetaWrapper: {
     maxWidth: 680,
-    marginBottom: 20,
+    marginBottom: 16,
   },
   heroHeaderRow: {
     flexDirection: 'row',
@@ -793,7 +795,7 @@ const styles = StyleSheet.create({
   },
   heroTitle: {
     color: '#FFFFFF',
-    fontSize: 32,
+    fontSize: 30,
     fontWeight: '800',
     letterSpacing: 0.4,
     textShadowColor: 'rgba(0,0,0,0.9)',
@@ -826,7 +828,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
-    marginBottom: 24,
+    marginBottom: 16,
     maxWidth: 820,
   },
   searchBarWrapper: {
@@ -858,8 +860,8 @@ const styles = StyleSheet.create({
   },
   suggestionsPanel: {
     maxWidth: 820,
-    marginTop: -12,
-    marginBottom: 24,
+    marginTop: -6,
+    marginBottom: 14,
     padding: 6,
     backgroundColor: '#16161E',
     borderRadius: 14,
@@ -906,7 +908,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   tabBar: {
-    marginBottom: 28,
+    marginBottom: 8,
   },
   tabScroll: {
     gap: 10,
@@ -948,102 +950,17 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
-  resultsWrapper: {
-    gap: 28,
-  },
-  providerSection: {
-    marginBottom: 8,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  sectionTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  sectionTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  sectionCount: {
-    color: '#9CA3AF',
-    fontSize: 13,
-  },
-  horizontalRow: {
-    gap: 16,
-    paddingVertical: 4,
-    alignItems: 'center',
-  },
-  card: {
-    width: 145,
-    height: 218,
-    backgroundColor: '#16161E',
-    borderRadius: 10,
-  },
-  cardLive: {
-    width: LIVE_CARD_WIDTH,
-    height: LIVE_CARD_HEIGHT,
-    backgroundColor: 'transparent',
-    borderRadius: LIVE_CARD_RADIUS,
-  },
-  cardInner: {
+  resultsViewport: {
     flex: 1,
-    borderRadius: 10,
-    overflow: 'hidden',
-    position: 'relative',
   },
-  cardPoster: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 10,
-  },
-  cardTopSourceBadge: {
-    position: 'absolute',
-    top: 6,
-    left: 6,
-    backgroundColor: 'rgba(10, 10, 14, 0.85)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-  },
-  cardTopSourceText: {
-    color: '#D1D5DB',
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  cardGlow: {
-    ...StyleSheet.absoluteFillObject,
-    borderRadius: 10,
-    borderWidth: 2.5,
-    borderColor: '#8A5CF6',
-    zIndex: 2,
-  },
-  cardLabelBottom: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: 'rgba(10, 10, 14, 0.85)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  cardLabelText: {
-    color: '#D1D5DB',
-    fontSize: 11,
-    fontWeight: '600',
+  browseGrid: {
+    flex: 1,
   },
   emptyContainer: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingVertical: 80,
+    paddingBottom: 60,
   },
   emptyTitle: {
     color: '#FFFFFF',

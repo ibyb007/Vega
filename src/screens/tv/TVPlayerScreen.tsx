@@ -10,8 +10,6 @@ import {
   Modal,
   BackHandler,
   ScrollView,
-  findNodeHandle,
-  useWindowDimensions,
 } from 'react-native';
 import Video, {
   VegaPlayerRef as VideoRef,
@@ -21,8 +19,6 @@ import Video, {
 } from '../../lib/native/VegaPlayer';
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import Svg, { Path } from 'react-native-svg';
-import KeyEvent from 'react-native-keyevent';
 import { PlaybackSession } from '../../lib/native/PlaybackSession';
 import { TVFocusablePressable } from '../../components/tv/TVFocusablePressable';
 import useContentStore from '../../lib/zustand/contentStore';
@@ -114,13 +110,6 @@ const NEARLY_COMPLETE_THRESHOLD_SECONDS = 120;
 // bookkeeping always agree.
 const OUTRO_FALLBACK_SECONDS = NEARLY_COMPLETE_THRESHOLD_SECONDS;
 
-// Android hardware key codes used by the global listener below.
-// (react-native-keyevent reports raw Android KeyEvent.KEYCODE_* values.)
-const KEYCODE_DPAD_UP = 19;
-const KEYCODE_DPAD_DOWN = 20;
-const KEYCODE_DPAD_LEFT = 21;
-const KEYCODE_DPAD_RIGHT = 22;
-
 // Post-decode gain (dB) applied via the native LoudnessEnhancer effect for each profile.
 // 'off' must stay at 0 so applyAudioBoostGain() on the native side disables the effect
 // entirely rather than attaching it with a zero target gain.
@@ -136,9 +125,6 @@ const AUDIO_BOOST_GAIN_DB: Record<AudioBoostProfile, number> = {
   // The native side clamps this to 14 dB; the default of 13 is the sweet spot.
   cinematic: 13,
 };
-const KEYCODE_DPAD_CENTER = 23;
-const KEYCODE_ENTER = 66;
-const KEYCODE_MEDIA_PLAY_PAUSE = 85;
 
 // Playback keeps running while the activity is merely paused (e.g. Sony
 // Bravia's Quick Settings panel or any other overlay opens on top of the app).
@@ -146,16 +132,6 @@ const KEYCODE_MEDIA_PLAY_PAUSE = 85;
 // screen off) playback is paused unless this is set to false -- set it to
 // false only if you want audio to keep playing in the background.
 const PAUSE_WHEN_APP_STOPPED = true;
-const KEYCODE_BACK = 4;
-
-const LANGUAGE_NAMES: Record<string, string> = {
-  en: 'English', hi: 'Hindi', es: 'Spanish', fr: 'French', de: 'German',
-  it: 'Italian', pt: 'Portuguese', ru: 'Russian', ja: 'Japanese', ko: 'Korean',
-  zh: 'Chinese', ar: 'Arabic', ta: 'Tamil', te: 'Telugu', ml: 'Malayalam',
-  kn: 'Kannada', bn: 'Bengali', mr: 'Marathi', pa: 'Punjabi', ur: 'Urdu',
-  tr: 'Turkish', pl: 'Polish', nl: 'Dutch', th: 'Thai', vi: 'Vietnamese',
-  id: 'Indonesian', ms: 'Malay', fa: 'Persian', he: 'Hebrew', uk: 'Ukrainian',
-};
 
 const isQualityExcluded = (
   target: string | undefined | null,
@@ -267,135 +243,6 @@ const remapOptions = (options: StreamOption[], fresh: any[]): StreamOption[] =>
       : o;
   });
 
-const describeVideoTrack = (track: any) => {
-  const title = track?.height
-    ? `${track.height}p`
-    : track?.width
-    ? `${track.width}p`
-    : 'Standard';
-  const bitrate = Number(track?.bitrate) || 0;
-  const bitrateText = bitrate
-    ? bitrate >= 1000000
-      ? `${(bitrate / 1000000).toFixed(1)} Mbps`
-      : `${Math.round(bitrate / 1000)} kbps`
-    : undefined;
-  const detail = [
-    bitrateText,
-    track?.width && track?.height ? `${track.width}x${track.height}` : undefined,
-    track?.codecs ? `${track.codecs}` : undefined,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  return { title, detail, tier: tierFromDimensions(track?.height, track?.width) };
-};
-
-// Full-width row body shared by the source and video-track rows in the
-// dialog: wrapped title, optional chips, optional detail line, check mark.
-const DialogRowBody: React.FC<{
-  title: string;
-  chips?: string[];
-  detail?: string;
-  selected: boolean;
-}> = ({ title, chips = [], detail, selected }) => (
-  <View style={styles.dialogItemInner}>
-    <View style={styles.dialogItemBody}>
-      <Text style={[styles.dialogItemText, selected && styles.dialogItemTextSelected]}>
-        {title}
-      </Text>
-      {chips.length > 0 && (
-        <View style={styles.dialogChipRow}>
-          {chips.map((c, idx) => (
-            <View key={`${c}-${idx}`} style={styles.dialogChip}>
-              <Text style={styles.dialogChipText}>{c}</Text>
-            </View>
-          ))}
-        </View>
-      )}
-      {!!detail && <Text style={styles.dialogItemDetail}>{detail}</Text>}
-    </View>
-    {selected && (
-      <MaterialCommunityIcons
-        name="check-circle"
-        size={20}
-        color="#A78BFA"
-        style={styles.dialogItemCheck}
-      />
-    )}
-  </View>
-);
-
-const describeTrack = (trk: any, fallbackLabel: string): string => {
-  if (!trk) return fallbackLabel;
-  const rawTitle = (trk?.title || trk?.label || '').trim();
-  const rawLang = (trk?.language || trk?.lang || '').toLowerCase().trim();
-
-  if (rawTitle && /\[.+\]/.test(rawTitle)) {
-    return rawTitle;
-  }
-
-  const code = rawLang.slice(0, 2);
-  const friendlyLang = LANGUAGE_NAMES[code] || (rawLang ? rawLang.toUpperCase() : '');
-
-  if (rawTitle && friendlyLang) {
-    if (rawTitle.toLowerCase().includes(friendlyLang.toLowerCase())) {
-      return rawTitle;
-    }
-    return `${rawTitle} [${friendlyLang}]`;
-  }
-  if (rawTitle) return rawTitle;
-  if (friendlyLang) return `${fallbackLabel} [${friendlyLang}]`;
-  return fallbackLabel;
-};
-
-// Words that show up in subtitle filenames/titles but aren't a language
-// (hearing-impaired/forced/codec tags etc.) - never treated as the language itself.
-const NON_LANGUAGE_TAGS = new Set([
-  'sdh', 'cc', 'forced', 'full', 'default', 'hi', 'vo', 'dub', 'dubbed',
-  'ac3', 'dts', 'aac', '5.1', '2.0', 'sub', 'subs', 'subtitle', 'subtitles',
-]);
-
-const describeTrackCompact = (trk: any, fallbackLabel: string): string => {
-  if (!trk) return fallbackLabel;
-  const rawTitle = (trk?.title || trk?.label || '').trim();
-  const rawLang = (trk?.language || trk?.lang || '').toLowerCase().trim();
-
-  for (const lang of Object.values(LANGUAGE_NAMES)) {
-    const re = new RegExp(`\\b${lang}\\b`, 'i');
-    if (re.test(rawTitle)) return lang;
-  }
-
-  const code = rawLang.slice(0, 2);
-  if (LANGUAGE_NAMES[code]) return LANGUAGE_NAMES[code];
-
-  const bracketMatch = rawTitle.match(/\[([^\]]+)\]/) || rawTitle.match(/\(([^)]+)\)/);
-  if (bracketMatch) {
-    const inner = bracketMatch[1].trim();
-    if (inner && !NON_LANGUAGE_TAGS.has(inner.toLowerCase())) {
-      return inner.charAt(0).toUpperCase() + inner.slice(1).toLowerCase();
-    }
-  }
-
-  return fallbackLabel;
-};
-
-// Stremio's "episodes" control-bar icon (stacked video strips behind a
-// play triangle) -- swapped in for the generic "view-list" glyph so the
-// Episodes button reads the same as Stremio's own TV player.
-const EpisodesIcon: React.FC<{ size: number; color: string }> = ({ size, color }) => (
-  <Svg width={size} height={size} viewBox="0 0 512 512">
-    <Path
-      d="M498.9 158.06V89c.2-6.28-1.4-12.49-4.6-17.78-2.8-4.73-6.7-8.6-11.4-11.21-4.6-2.61-9.9-3.87-15.3-3.64h-.1c-36 .09-72.1.09-108.2 0H247.6c-26.5 0-53 0-79.6-.12-2 .1-4 .36-6 .77-4.7.87-9.1 2.97-12.9 6.1-3.8 3.14-6.7 7.2-8.6 11.84-.7 1.69-1.3 3.45-1.7 5.24-.7 2.66-1.1 5.4-1.2 8.15v33.23h-31.2c-2 .05-4.1.27-6 .65-4.8.87-9.2 2.98-13 6.1-3.7 3.14-6.7 7.2-8.6 11.84-.7 1.69-1.2 3.46-1.7 5.26-.7 2.66-1.1 5.39-1.2 8.15v32.71H42.8c-2 .01-4 .18-6 .5-4.8.87-9.2 2.97-13 6.1-3.7 3.13-6.7 7.19-8.7 11.82-.7 1.71-1.2 3.47-1.7 5.27-.6 2.66-1 5.4-1.1 8.16v194.91c-.2 6.29 1.4 12.5 4.8 17.8 2.7 4.69 6.6 8.54 11.2 11.15 4.7 2.61 9.9 3.88 15.1 3.7h.1c36.4-.12 72.7-.12 109 0h144.6c15.3 0 30.7 0 46 .15 2-.05 4-.26 6-.65 4.8-.9 9.2-2.99 13-6.12s6.7-7.19 8.6-11.82c.7-1.7 1.3-3.46 1.7-5.27l.1-.39c.6-2.55 1-5.18 1-7.82v-32.75c11.1 0 22.1.03 33.1.09 2.1-.04 4.2-.26 6.2-.65 4.7-.87 9.1-2.98 12.9-6.11 3.7-3.12 6.7-7.19 8.6-11.82.7-1.7 1.2-3.47 1.7-5.26l.1-.39c.6-2.57.9-5.19 1-7.83v-33.39c10.4 0 20.8 0 31.2.1 2-.05 4.1-.27 6.1-.66 4.7-.88 9.2-2.97 12.9-6.11 3.8-3.12 6.7-7.18 8.6-11.81.7-1.71 1.3-3.47 1.7-5.27l.1-.41c.6-2.56 1-5.19 1-7.83V158.06zM335.4 289.75v111.06c.2 3.76.3 8.43-5 9.14H57.6c-1 .15-2 .09-3-.19s-1.9-.77-2.7-1.44c-.6-.81-1.1-1.76-1.3-2.78-.3-1.02-.4-2.09-.2-3.14l.2-18.91v-53.34l.1-3.74v-95.1c-.2-4.22-.4-8.92 5-9.61.7-.07 1.3-.1 1.9-.09h270.8q1.5-.24 3 .18c1 .28 1.9.77 2.7 1.45.6.82 1 1.76 1.3 2.78.3 1.03.3 2.08.1 3.12l-.2 18.91v14.77zm63.6-64.68v43.3l.1 67.44v.3c.1 3.77.3 8.45-5.1 9.15-.5 0-1.3 0-2 .1h-18.4v-126.6c.1-4.32-.7-8.61-2.2-12.61s-3.8-7.63-6.7-10.68a30.5 30.5 0 0 0-10.2-7.04c-3.8-1.61-8-2.38-12.1-2.28h-.1c-36.1.11-72.1 0-108.2 0H114.3v-7.63c0-3.95 0-7.91-.1-11.86-.2-4.21-.4-8.91 5-9.59.5 0 1.2 0 1.9-.11H392c1-.15 2-.09 3 .19.9.29 1.8.78 2.6 1.45.7.82 1.1 1.76 1.4 2.77.3 1.02.3 2.09.2 3.13l-.3 18.91v14.77zm61.7-65.05v43.29l.1 67.44v.32c.1 3.77.3 8.45-5.1 9.14-.5 0-1.3 0-2 .11h-16.5V154.05c.1-4.31-.7-8.59-2.2-12.6-1.6-4-3.9-7.63-6.8-10.68-2.9-3.04-6.3-5.44-10.1-7.04-3.8-1.61-7.9-2.38-12.1-2.29h-.1c-36.1.11-72.1.11-108.2 0h-37.4l-74.4.14h-10v-8.15c0-3.97 0-7.93-.1-11.86-.1-4.24-.3-8.91 5.1-9.62.5 0 1.2 0 1.9-.09h271c.9-.16 2-.09 2.9.18 1 .28 1.9.78 2.7 1.45.6.82 1.1 1.77 1.3 2.79.3 1.01.3 2.07.1 3.11l-.2 18.93v14.78z"
-      fill={color}
-    />
-    <Path
-      d="m253.8 311.24-81.7 49.65c-.8.51-1.7.78-2.7.78-.9.01-2-.25-2.8-.74-.8-.5-1.5-1.21-2-2.08-.5-.86-.8-1.84-.8-2.85v-99.38c0-1.01.3-1.99.8-2.86.5-.86 1.2-1.57 2-2.07.8-.49 1.9-.76 2.8-.74 1 0 1.9.27 2.7.77l81.7 49.56c.8.51 1.5 1.23 2 2.1.5.88.7 1.87.7 2.88s-.2 2.01-.7 2.88-1.2 1.6-2 2.1"
-      fill={color}
-      fillRule="evenodd"
-      clipRule="evenodd"
-    />
-  </Svg>
-);
-
 interface EpisodeItem {
   id?: string | number;
   title?: string;
@@ -489,7 +336,6 @@ interface TVPlayerScreenProps {
 }
 
 type AspectRatioMode = 'contain' | 'cover' | 'stretch';
-type DialogType = 'subtitles' | 'audio' | 'server' | 'quality' | null;
 
 export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
   streamUrl,
@@ -520,9 +366,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
   onClose,
 }) => {
   const videoRef = useRef<VideoRef>(null);
-  // Drives the subtitles/audio/server/quality dialog's dynamic sizing --
-  // same approach as TVDetailsScreen's Season/Quality picker.
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
   // Audio Profile state from zustand
   const audioBoostProfile = useSettingsStore((state) => state.audioBoostProfile);
@@ -543,17 +386,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     []
   );
 
-  const seekbarRef = useRef<View>(null);
-  const [seekbarSelfTag, setSeekbarSelfTag] = useState<number | undefined>(undefined);
-  useEffect(() => {
-    if (seekbarRef.current) {
-      const tag = findNodeHandle(seekbarRef.current);
-      if (tag) setSeekbarSelfTag(tag);
-    }
-  }, []);
-
   const initialSeekAppliedRef = useRef(false);
-  const hideControlsTimer = useRef<NodeJS.Timeout | null>(null);
   const lastSyncTimeRef = useRef<number>(0);
   const currentProgRef = useRef<{ currentTime: number; duration: number }>({
     currentTime: 0,
@@ -562,11 +395,9 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
 
   const [paused, setPaused] = useState(false);
   const [buffering, setBuffering] = useState(true);
-  const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [showControls, setShowControls] = useState(false);
-  const [isSeekbarFocused, setIsSeekbarFocused] = useState(false);
-  const [isSeeking, setIsSeeking] = useState(false);
+  const [nativeControlsVisible, setNativeControlsVisible] = useState(false);
+  const [nativeDialogOpen, setNativeDialogOpen] = useState(false);
 
   const [resizeMode, setResizeMode] = useState<AspectRatioMode>('contain');
   const [audioTracks, setAudioTracks] = useState<any[]>([]);
@@ -609,8 +440,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
   // after intro) still can. Reset whenever a new stream/episode loads.
   const shownSkipIntervalsRef = useRef<Set<number>>(new Set());
 
-  const [activeDialog, setActiveDialog] = useState<DialogType>(null);
-
   // Stremio subtitle addon (e.g. OpenSubtitles v3) state. `addonPanel` is the
   // addon whose subtitle list is open inside the Subtitles dialog; only the
   // one chosen subtitle is handed to the player as an external text track.
@@ -623,12 +452,10 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
   >([]);
   const pendingAddonTitleRef = useRef<string | null>(null);
 
-  // Kept in sync on every render (not just in an effect) so the
-  // already-scheduled hide-controls timeout below always sees the latest
-  // open/closed state of any dropdown/pop-up (episodes, subtitles, audio,
-  // server, quality) even though its callback closure was created earlier.
+  // Kept in sync on every render so background progress callbacks know when any
+  // overlay/control bar/dialog is open (e.g. suppressing auto Skip Intro popup).
   const overlayOpenRef = useRef(false);
-  overlayOpenRef.current = Boolean(activeDialog) || showEpisodesList;
+  overlayOpenRef.current = nativeControlsVisible || nativeDialogOpen || showEpisodesList;
 
   const excludedQualities = useMemo(
     () => settingsStorage.getExcludedQualities() || [],
@@ -711,9 +538,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     return tierFromLabel(label) || 'Auto';
   }, [qualities, servers, activeMediaUrl, selectedTrackListIdx, videoTracks, videoSize]);
 
-  const hasTrackChoices = videoTracks.length > 1;
-  const qualityOptionCount = usableQualities.length + (hasTrackChoices ? videoTracks.length + 1 : 0);
-
   // Title + chips for a source row: server name with its quality/tags as
   // chips, like the mobile app's server list (falls back to the old label
   // for entries that carry no extra info).
@@ -769,7 +593,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
       setActiveDrm(drm);
       setActiveSkip(skip);
       setBuffering(true);
-      setCurrentTime(0);
       setDuration(0);
       setPaused(false);
       currentProgRef.current = { currentTime: 0, duration: 0 };
@@ -993,12 +816,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     }
   }, []);
 
-  const lastSeekDirection = useRef<'left' | 'right' | null>(null);
-  const lastSeekTimestamp = useRef<number>(0);
-  const seekStreak = useRef<number>(0);
-  const seekReleaseTimer = useRef<NodeJS.Timeout | null>(null);
-  const holdSeekInterval = useRef<NodeJS.Timeout | null>(null);
-
   const hasAutoSelectedSubtitleRef = useRef(false);
   const userChoseSubtitleRef = useRef(false);
 
@@ -1169,127 +986,19 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
           currentProgRef.current.duration
         );
       }
-      if (seekReleaseTimer.current) clearTimeout(seekReleaseTimer.current);
     };
   }, [syncProgressToStore]);
 
-  const resetInactivityTimer = useCallback(() => {
-    if (hideControlsTimer.current) {
-      clearTimeout(hideControlsTimer.current);
-    }
-    setShowControls(true);
-    hideControlsTimer.current = setTimeout(() => {
-      // A dropdown/pop-up (episodes, subtitles, audio, server, quality) is
-      // open -- leave the control bar showing and don't re-arm the timer;
-      // whatever closes the overlay calls resetInactivityTimer() again to
-      // restart the normal 3.5s countdown.
-      if (overlayOpenRef.current) {
-        setShowControls(true);
-        return;
-      }
-      setShowControls(false);
-      setIsSeekbarFocused(false);
-    }, 3500);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
-    };
-  }, []);
-
   const handleSeek = useCallback((delta: number) => {
-    resetInactivityTimer();
-    setCurrentTime((curr) => {
-      const next = Math.max(0, Math.min(duration, curr + delta));
-      videoRef.current?.seek(next);
-      currentProgRef.current.currentTime = next;
-      syncProgressToStore(next, duration);
-      return next;
-    });
-  }, [duration, resetInactivityTimer, syncProgressToStore]);
-
-  const handleContinuousDPadSeek = useCallback((dir: 'left' | 'right') => {
-    resetInactivityTimer();
-    setIsSeeking(true);
-    const now = Date.now();
-    const isRapidRepeat = lastSeekDirection.current === dir && now - lastSeekTimestamp.current < 450;
-
-    if (isRapidRepeat) {
-      seekStreak.current += 1;
-    } else {
-      seekStreak.current = 1;
-    }
-
-    lastSeekDirection.current = dir;
-    lastSeekTimestamp.current = now;
-
-    if (seekReleaseTimer.current) clearTimeout(seekReleaseTimer.current);
-    seekReleaseTimer.current = setTimeout(() => {
-      seekStreak.current = 0;
-      lastSeekDirection.current = null;
-      setIsSeeking(false);
-    }, 500);
-
-    let step = 10;
-    if (seekStreak.current > 8) step = 45;
-    else if (seekStreak.current > 4) step = 25;
-
-    handleSeek(dir === 'right' ? step : -step);
-  }, [handleSeek, resetInactivityTimer]);
-
-  const holdFiredRef = useRef(false);
-
-  const startHoldSeek = useCallback((dir: 'left' | 'right') => {
-    holdFiredRef.current = false;
-    if (holdSeekInterval.current) clearTimeout(holdSeekInterval.current);
-
-    const tick = () => {
-      holdFiredRef.current = true;
-      handleContinuousDPadSeek(dir);
-      holdSeekInterval.current = setTimeout(tick, 220);
-    };
-    holdSeekInterval.current = setTimeout(tick, 350);
-  }, [handleContinuousDPadSeek]);
-
-  const stopHoldSeek = useCallback(() => {
-    if (holdSeekInterval.current) {
-      clearTimeout(holdSeekInterval.current);
-      holdSeekInterval.current = null;
-    }
-    if (seekReleaseTimer.current) {
-      clearTimeout(seekReleaseTimer.current);
-      seekReleaseTimer.current = null;
-    }
-    seekStreak.current = 0;
-    lastSeekDirection.current = null;
-    setIsSeeking(false);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (holdSeekInterval.current) clearTimeout(holdSeekInterval.current);
-    };
-  }, []);
-
-  const handleCatcherPress = useCallback(() => {
-    setPaused((prev) => {
-      const next = !prev;
-      syncProgressToStore(currentProgRef.current.currentTime, currentProgRef.current.duration);
-      return next;
-    });
-    resetInactivityTimer();
-  }, [resetInactivityTimer, syncProgressToStore]);
-
-  const handleCycleAudioBoost = useCallback(() => {
-    resetInactivityTimer();
-    cycleAudioBoostProfile();
-  }, [cycleAudioBoostProfile, resetInactivityTimer]);
+    const dur = currentProgRef.current.duration || duration;
+    const next = Math.max(0, dur > 0 ? Math.min(dur, currentProgRef.current.currentTime + delta) : currentProgRef.current.currentTime + delta);
+    videoRef.current?.seek(next);
+    currentProgRef.current.currentTime = next;
+    syncProgressToStore(next, dur);
+  }, [duration, syncProgressToStore]);
 
   const audioBoostGain = useMemo(() => AUDIO_BOOST_GAIN_DB[audioBoostProfile], [audioBoostProfile]);
 
-  const activeDialogRef = useRef(activeDialog);
-  activeDialogRef.current = activeDialog;
   const showNextUpPopupRef = useRef(showNextUpPopup);
   showNextUpPopupRef.current = showNextUpPopup;
   const activeSkipPopupRef = useRef(activeSkipPopup);
@@ -1337,126 +1046,20 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
       episodesInitialScrollDoneRef.current = false;
     }
   }, [showEpisodesList]);
-  const showControlsRef = useRef(showControls);
-  showControlsRef.current = showControls;
-  const isSeekbarFocusedRef = useRef(isSeekbarFocused);
-  isSeekbarFocusedRef.current = isSeekbarFocused;
-  const isSeekingRef = useRef(isSeeking);
-  isSeekingRef.current = isSeeking;
-  const handleContinuousDPadSeekRef = useRef(handleContinuousDPadSeek);
-  handleContinuousDPadSeekRef.current = handleContinuousDPadSeek;
-  const handleCatcherPressRef = useRef(handleCatcherPress);
-  handleCatcherPressRef.current = handleCatcherPress;
-  const resetInactivityTimerRef = useRef(resetInactivityTimer);
-  resetInactivityTimerRef.current = resetInactivityTimer;
-
-  useEffect(() => {
-    const handleKeyDown = (keyEvent: { keyCode?: number }) => {
-      const keyCode = keyEvent?.keyCode;
-      if (keyCode == null) return;
-      if (
-        activeDialogRef.current ||
-        showNextUpPopupRef.current ||
-        activeSkipPopupRef.current ||
-        showEpisodesListRef.current
-      )
-        return;
-      if (keyCode === KEYCODE_BACK) return;
-
-      const isLeft = keyCode === KEYCODE_DPAD_LEFT;
-      const isRight = keyCode === KEYCODE_DPAD_RIGHT;
-      const isUp = keyCode === KEYCODE_DPAD_UP;
-      const isDown = keyCode === KEYCODE_DPAD_DOWN;
-      const isSelect = keyCode === KEYCODE_DPAD_CENTER || keyCode === KEYCODE_ENTER;
-      const isPlayPause = keyCode === KEYCODE_MEDIA_PLAY_PAUSE;
-
-      if (!showControlsRef.current || isSeekingRef.current) {
-        if (isRight) {
-          handleContinuousDPadSeekRef.current('right');
-        } else if (isLeft) {
-          handleContinuousDPadSeekRef.current('left');
-        } else if (isSelect || isPlayPause) {
-          handleCatcherPressRef.current();
-        } else {
-          resetInactivityTimerRef.current();
-        }
-      } else {
-        if (isSeekbarFocusedRef.current && (isLeft || isRight)) {
-          handleContinuousDPadSeekRef.current(isRight ? 'right' : 'left');
-          return;
-        }
-        if (isUp || isDown || isLeft || isRight || isSelect) {
-          resetInactivityTimerRef.current();
-        }
-      }
-    };
-
-    const handleKeyUp = (keyEvent: { keyCode?: number }) => {
-      const keyCode = keyEvent?.keyCode;
-      if (keyCode == null) return;
-      const isSeekKey =
-        keyCode === KEYCODE_DPAD_LEFT ||
-        keyCode === KEYCODE_DPAD_RIGHT ||
-        keyCode === KEYCODE_DPAD_CENTER ||
-        keyCode === KEYCODE_ENTER;
-      if (!isSeekKey) return;
-
-      if (holdSeekInterval.current) {
-        clearTimeout(holdSeekInterval.current);
-        holdSeekInterval.current = null;
-      }
-      if (seekReleaseTimer.current) {
-        clearTimeout(seekReleaseTimer.current);
-        seekReleaseTimer.current = null;
-      }
-      seekStreak.current = 0;
-      lastSeekDirection.current = null;
-      setIsSeeking(false);
-      resetInactivityTimerRef.current();
-    };
-
-    KeyEvent.onKeyDownListener(handleKeyDown);
-    KeyEvent.onKeyUpListener(handleKeyUp);
-    return () => {
-      KeyEvent.removeKeyDownListener();
-      KeyEvent.removeKeyUpListener();
-    };
-  }, []);
-
   useEffect(() => {
     const handleBackPress = () => {
       if (activeSkipPopup) {
         if (skipPopupHideTimer.current) clearTimeout(skipPopupHideTimer.current);
         shownSkipIntervalsRef.current.add(activeSkipPopup.from);
         setActiveSkipPopup(null);
-        // Deliberately no resetInactivityTimer() here -- this popup never
-        // woke the control bar in the first place, so dismissing it
-        // shouldn't wake it either.
         return true;
       }
       if (showNextUpPopup) {
         setShowNextUpPopup(false);
-        resetInactivityTimer();
         return true;
       }
       if (showEpisodesList) {
         setShowEpisodesList(false);
-        resetInactivityTimer();
-        return true;
-      }
-      if (activeDialog === 'subtitles' && addonPanel) {
-        setAddonPanel(null);
-        return true;
-      }
-      if (activeDialog) {
-        setActiveDialog(null);
-        resetInactivityTimer();
-        return true;
-      }
-      if (showControls) {
-        setShowControls(false);
-        setIsSeekbarFocused(false);
-        if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
         return true;
       }
       syncProgressToStore(
@@ -1470,14 +1073,10 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     const sub = BackHandler.addEventListener('hardwareBackPress', handleBackPress);
     return () => sub.remove();
   }, [
-    activeDialog,
-    addonPanel,
-    showControls,
     showNextUpPopup,
     activeSkipPopup,
     showEpisodesList,
     onClose,
-    resetInactivityTimer,
     syncProgressToStore,
   ]);
 
@@ -1571,26 +1170,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
 
   const handleNextEpisode = () => playEpisodeAtIndex(currentEpisodeIndex + 1);
 
-  const toggleAspectRatio = () => {
-    resetInactivityTimer();
-    setResizeMode((prev) => {
-      if (prev === 'contain') return 'cover';
-      if (prev === 'cover') return 'stretch';
-      return 'contain';
-    });
-  };
-
-  const formatTime = (seconds: number) => {
-    const total = Math.max(0, Math.floor(seconds || 0));
-    const hrs = Math.floor(total / 3600);
-    const mins = Math.floor((total % 3600) / 60);
-    const secs = total % 60;
-    const ss = String(secs).padStart(2, '0');
-    // hh:mm:ss from one hour up, plain mm:ss below it.
-    if (hrs > 0) return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${ss}`;
-    return `${mins}:${ss}`;
-  };
-
   const hasNextEpisode = episodes.length > currentEpisodeIndex + 1;
   const nextEpisodePreview = hasNextEpisode ? episodes[currentEpisodeIndex + 1] : undefined;
 
@@ -1631,18 +1210,16 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
   const addonSeason = episodes[currentEpisodeIndex]?.season;
   const addonEpisode = episodes[currentEpisodeIndex]?.episodeNumber;
 
+  const [selectedAddonSubTitle, setSelectedAddonSubTitle] = useState<string | null>(null);
+
   // New title/episode: forget the previous one's addon subtitle.
   useEffect(() => {
     setAddonTracks([]);
     setAddonSubs([]);
     setAddonPanel(null);
+    setSelectedAddonSubTitle(null);
     pendingAddonTitleRef.current = null;
   }, [imdbId, addonSeason, addonEpisode]);
-
-  // Closing the dialog always returns to the top-level subtitle list next time.
-  useEffect(() => {
-    if (!activeDialog) setAddonPanel(null);
-  }, [activeDialog]);
 
   const openAddonPanel = useCallback(
     (addon: SubtitleAddon) => {
@@ -1684,6 +1261,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
       // playback position the same way the quality/server switch does.
       pendingRecoverySeekRef.current = currentProgRef.current.currentTime || 0;
       pendingAddonTitleRef.current = trackTitle;
+      setSelectedAddonSubTitle(trackTitle);
       setAddonTracks([
         {
           title: trackTitle,
@@ -1692,10 +1270,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
           uri: sub.url,
         },
       ]);
-      setActiveDialog(null);
-      resetInactivityTimer();
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
@@ -1731,7 +1306,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
       const max = currentProgRef.current.duration || duration;
       const next = Math.max(0, max > 0 ? Math.min(max, sec) : sec);
       videoRef.current?.seek(next);
-      setCurrentTime(next);
       currentProgRef.current.currentTime = next;
       syncProgressToStore(next, max);
     },
@@ -1841,6 +1415,64 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
   const formatEpisodeLabel = (ep?: EpisodeItem) =>
     ep ? formatSeasonEpisodeLabel(ep.season, ep.episodeNumber, ep.title, 'Next Episode') : '';
 
+  const mediaTitleDisplay = useMemo(() => {
+    const ep = episodes[currentEpisodeIndex];
+    if (!ep || (!ep.title && ep.season == null)) return title;
+    if (ep.title === title) return title;
+    return `${title}.${formatSeasonEpisodeLabel(ep.season, ep.episodeNumber, ep.title, 'Episode')}`;
+  }, [episodes, currentEpisodeIndex, title]);
+
+  const nativeServerOptions = useMemo(
+    () =>
+      servers.map((srv, i) => {
+        const row = buildSourceRow(srv, i);
+        return {
+          title: row.title,
+          chips: row.chips,
+          url: srv.url,
+          selected: activeMediaUrl === srv.url,
+        };
+      }),
+    [servers, activeMediaUrl]
+  );
+
+  const nativeQualityOptions = useMemo(
+    () =>
+      usableQualities.map((q, i) => {
+        const row = buildSourceRow(q, i);
+        return {
+          title: row.title,
+          chips: row.chips,
+          url: q.url,
+          selected: activeMediaUrl === q.url,
+        };
+      }),
+    [usableQualities, activeMediaUrl]
+  );
+
+  const nativeSubtitleAddons = useMemo(
+    () => SUBTITLE_ADDONS.map((a) => ({ id: a.manifestUrl, name: a.name })),
+    []
+  );
+
+  const nativeAddonSubtitlesState = useMemo(
+    () => ({
+      addonId: addonPanel?.manifestUrl,
+      addonName: addonPanel?.name,
+      loading: addonSubsLoading,
+      error: addonSubsError ?? undefined,
+      items: addonSubs.map((sub, idx) => ({
+        id: String(sub.id ?? idx),
+        title: `${addonPanel?.name || 'Addon'} - English ${idx + 1}`,
+        url: sub.url,
+      })),
+      selectedTitle: selectedAddonSubTitle ?? pendingAddonTitleRef.current ?? undefined,
+    }),
+    [addonPanel, addonSubsLoading, addonSubsError, addonSubs, selectedAddonSubTitle]
+  );
+
+  const overlaySuppressed = showEpisodesList || showNextUpPopup || Boolean(activeSkipPopup);
+
   return (
     <View style={styles.container}>
       {!!playableUrl && (
@@ -1869,6 +1501,114 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
           subtitlesFollowVideo: false,
           paddingBottom: 24,
         }}
+        nativeControls={true}
+        overlaySuppressed={overlaySuppressed}
+        mediaTitle={mediaTitleDisplay}
+        hasNextEpisode={hasNextEpisode}
+        hasEpisodes={episodes.length > 0}
+        audioBoostProfile={audioBoostProfile}
+        selectedSourceQualityLabel={qualityBadge}
+        activeMediaUrl={activeMediaUrl}
+        serverOptions={nativeServerOptions}
+        qualityOptions={nativeQualityOptions}
+        subtitleAddons={nativeSubtitleAddons}
+        addonSubtitlesState={nativeAddonSubtitlesState}
+        onTogglePause={({ paused: nextPaused }) => {
+          setPaused(nextPaused);
+          if (nextPaused) {
+            syncProgressToStore(currentProgRef.current.currentTime, currentProgRef.current.duration);
+          }
+        }}
+        onUserSeek={({ currentTime: seekTarget }) => {
+          currentProgRef.current.currentTime = seekTarget;
+          syncProgressToStore(seekTarget, currentProgRef.current.duration || duration);
+        }}
+        onResizeModeChange={({ resizeMode: nextMode }) => {
+          setResizeMode(nextMode);
+        }}
+        onSelectAudio={({ index, language, title: trackTitle }) => {
+          setSelectedAudio({ type: SelectedTrackType.INDEX, value: index });
+          usePlaybackPrefsStore.getState().setAudio(continueWatchingId, {
+            language: String(language || '').toLowerCase(),
+            title: String(trackTitle || '').trim(),
+          });
+        }}
+        onSelectText={({ index, disabled }) => {
+          userChoseSubtitleRef.current = true;
+          if (disabled || index < 0) {
+            setSelectedAddonSubTitle(null);
+            setSelectedSub({ type: SelectedTrackType.DISABLED });
+          } else {
+            setSelectedSub({ type: SelectedTrackType.INDEX, value: index });
+          }
+        }}
+        onSelectVideo={({ mode, index }) => {
+          if (mode === 'auto' || index < 0) {
+            setSelectedVideoTrack({ type: SelectedVideoTrackType.AUTO });
+            setSelectedTrackListIdx(null);
+          } else {
+            setSelectedVideoTrack({ type: SelectedVideoTrackType.INDEX, value: String(index) });
+            const listIdx = videoTracks.findIndex((t) => t.index === index);
+            setSelectedTrackListIdx(listIdx >= 0 ? listIdx : null);
+          }
+        }}
+        onLoadSubtitleAddon={({ addonId }) => {
+          const addon = SUBTITLE_ADDONS.find((a) => a.manifestUrl === addonId);
+          if (addon) openAddonPanel(addon);
+        }}
+        onSelectAddonSubtitle={({ addonId, index }) => {
+          const addon = SUBTITLE_ADDONS.find((a) => a.manifestUrl === addonId) || addonPanel;
+          const sub = addonSubs[index];
+          if (addon && sub) {
+            selectAddonSubtitle(addon, sub, index + 1);
+          }
+        }}
+        onSelectServer={({ index }) => {
+          const srv = servers[index];
+          if (!srv) return;
+          pendingRecoverySeekRef.current = currentProgRef.current.currentTime || 0;
+          setActiveMediaUrl(srv.url);
+          setActiveHeaders(srv.headers);
+          setActiveSourceType(srv.sourceType);
+          setActiveDrm(srv.drm);
+          onSelectServer?.(srv.url);
+          usePlaybackPrefsStore.getState().setSource(continueWatchingId, srv);
+        }}
+        onSelectQualitySource={({ index }) => {
+          const q = usableQualities[index];
+          if (!q) return;
+          pendingRecoverySeekRef.current = currentProgRef.current.currentTime || 0;
+          setActiveMediaUrl(q.url);
+          setActiveHeaders(q.headers);
+          setActiveSourceType(q.sourceType);
+          setActiveDrm(q.drm);
+          onSelectQuality?.(q.url);
+          usePlaybackPrefsStore.getState().setSource(continueWatchingId, q);
+        }}
+        onPlayerAction={({ action }) => {
+          if (action === 'nextEpisode') {
+            handleNextEpisode();
+          } else if (action === 'vlc') {
+            openInVLC();
+          } else if (action === 'episodes') {
+            setShowEpisodesList(true);
+          } else if (action === 'cycleAudioBoost') {
+            cycleAudioBoostProfile();
+          } else if (action === 'close') {
+            syncProgressToStore(
+              currentProgRef.current.currentTime,
+              currentProgRef.current.duration
+            );
+            onClose();
+          }
+        }}
+        onControlsVisibility={({ controlsVisible, dialogOpen }) => {
+          setNativeControlsVisible(controlsVisible);
+          setNativeDialogOpen(dialogOpen);
+          if (!controlsVisible && !dialogOpen) {
+            setAddonPanel(null);
+          }
+        }}
         onLoad={(meta: any) => {
           // Source opened fine: later errors are mid-playback, not a dead link,
           // and the failed-server history no longer applies.
@@ -1895,13 +1635,11 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
             const resumeAt = pendingRecoverySeekRef.current;
             pendingRecoverySeekRef.current = null;
             videoRef.current?.seek(resumeAt);
-            setCurrentTime(resumeAt);
             currentProgRef.current.currentTime = resumeAt;
           } else if (!initialSeekAppliedRef.current) {
             initialSeekAppliedRef.current = true;
             if (startPosition && startPosition > 1) {
               videoRef.current?.seek(startPosition);
-              setCurrentTime(startPosition);
               currentProgRef.current.currentTime = startPosition;
             }
           }
@@ -1920,7 +1658,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
           }
         }}
         onProgress={(prog) => {
-          setCurrentTime(prog.currentTime);
           currentProgRef.current.currentTime = prog.currentTime;
 
           const now = Date.now();
@@ -2103,806 +1840,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
         </View>
       )}
 
-      {(!showControls || isSeeking) && (
-        <TVFocusablePressable
-          hasTVPreferredFocus
-          style={StyleSheet.absoluteFillObject}
-          onPress={handleCatcherPress}
-          focusedBorderColor="transparent"
-          scaleFocused={1}
-        >
-          {() => <View style={StyleSheet.absoluteFillObject} />}
-        </TVFocusablePressable>
-      )}
-
-      {isSeeking && (
-        <View style={styles.seekOverlay} pointerEvents="none">
-          <LinearGradient
-            colors={['transparent', 'rgba(0, 0, 0, 0.4)', 'rgba(0, 0, 0, 0.85)']}
-            locations={[0, 0.4, 1]}
-            style={styles.gradientOverlay}
-          />
-          <View style={styles.controlsContent}>
-            <View style={styles.seekIndicatorRow}>
-              <MaterialCommunityIcons
-                name={lastSeekDirection.current === 'left' ? 'rewind' : 'fast-forward'}
-                size={22}
-                color="#8A5CF6"
-              />
-              <Text style={styles.seekIndicatorText}>{formatTime(currentTime)}</Text>
-              <Text style={styles.timeText}> / {formatTime(duration)}</Text>
-            </View>
-            <View style={styles.progressTrack}>
-              <View
-                style={[
-                  styles.progressFill,
-                  { width: duration > 0 ? `${(currentTime / duration) * 100}%` : '0%' },
-                ]}
-              />
-            </View>
-          </View>
-        </View>
-      )}
-
-      {/* Bottom Controls Overlay */}
-      {showControls && !isSeeking && (
-        <View style={styles.controlsWrapper}>
-          <LinearGradient
-            colors={['transparent', 'rgba(0, 0, 0, 0.4)', 'rgba(0, 0, 0, 0.85)']}
-            locations={[0, 0.4, 1]}
-            style={styles.gradientOverlay}
-          />
-
-          <View style={styles.controlsContent}>
-            {/* Title */}
-            <Text numberOfLines={1} style={styles.mediaTitle}>
-              {(() => {
-                const ep = episodes[currentEpisodeIndex];
-                if (!ep || (!ep.title && ep.season == null)) return title;
-                if (ep.title === title) return title;
-                // "Lanterns.S01E01-Pilot" (falls back to the plain episode
-                // name when the season/episode numbers aren't known).
-                return `${title}.${formatSeasonEpisodeLabel(ep.season, ep.episodeNumber, ep.title, 'Episode')}`;
-              })()}
-            </Text>
-
-            {/* Seekbar Container */}
-            <View style={styles.progressContainer}>
-              <TVFocusablePressable
-                ref={seekbarRef}
-                nextFocusLeft={seekbarSelfTag}
-                nextFocusRight={seekbarSelfTag}
-                scaleFocused={1}
-                focusedBorderColor="transparent"
-                borderRadius={0}
-                onFocusChange={(f) => setIsSeekbarFocused(f)}
-                onFocus={() => resetInactivityTimer()}
-                onPress={() => handleSeek(15)}
-                style={styles.progressHitArea}
-              >
-                {({ focused }) => {
-                  const active = focused || isSeeking;
-                  return (
-                    <View style={[styles.progressTrack, active && styles.progressTrackFocused]}>
-                      <View
-                        style={[
-                          styles.progressFill,
-                          { width: duration > 0 ? `${(currentTime / duration) * 100}%` : '0%' },
-                          active && styles.progressFillFocused,
-                        ]}
-                      />
-                      {active && (
-                        <View
-                          style={[
-                            styles.scrubThumb,
-                            { left: `${Math.min(99, Math.max(0, duration > 0 ? (currentTime / duration) * 100 : 0))}%` },
-                          ]}
-                        />
-                      )}
-                    </View>
-                  );
-                }}
-              </TVFocusablePressable>
-
-              <View style={styles.timeRow}>
-                <Text style={styles.timeText}>{formatTime(currentTime)}</Text>
-                <Text style={styles.timeText}>{formatTime(duration)}</Text>
-              </View>
-            </View>
-
-            {/* Bottom Controls Action Strip */}
-            <View style={styles.actionRow}>
-              {/* Play / Pause */}
-              <TVFocusablePressable
-                hasTVPreferredFocus={!isSeekbarFocused && !isSeeking}
-                scaleFocused={1.08}
-                focusedBorderColor="#8A5CF6"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={() => {
-                  const nextPaused = !paused;
-                  setPaused(nextPaused);
-                  syncProgressToStore(currentTime, duration);
-                  resetInactivityTimer();
-                }}
-                style={styles.controlBtn}
-              >
-                {() => (
-                  <MaterialCommunityIcons
-                    name={paused ? 'play' : 'pause'}
-                    size={24}
-                    color="#FFFFFF"
-                  />
-                )}
-              </TVFocusablePressable>
-
-              {/* 10s Rewind */}
-              <TVFocusablePressable
-                scaleFocused={1.08}
-                focusedBorderColor="#8A5CF6"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={() => {
-                  if (!holdFiredRef.current) handleSeek(-10);
-                }}
-                onPressIn={() => startHoldSeek('left')}
-                onPressOut={stopHoldSeek}
-                style={styles.controlBtn}
-              >
-                {() => <MaterialCommunityIcons name="rewind-10" size={22} color="#FFFFFF" />}
-              </TVFocusablePressable>
-
-              {/* 10s Forward */}
-              <TVFocusablePressable
-                scaleFocused={1.08}
-                focusedBorderColor="#8A5CF6"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={() => {
-                  if (!holdFiredRef.current) handleSeek(10);
-                }}
-                onPressIn={() => startHoldSeek('right')}
-                onPressOut={stopHoldSeek}
-                style={styles.controlBtn}
-              >
-                {() => <MaterialCommunityIcons name="fast-forward-10" size={22} color="#FFFFFF" />}
-              </TVFocusablePressable>
-
-              {/* Next Episode Button */}
-              {hasNextEpisode && (
-                <TVFocusablePressable
-                  scaleFocused={1.08}
-                  focusedBorderColor="#8A5CF6"
-                  borderRadius={8}
-                  onFocus={() => resetInactivityTimer()}
-                  onPress={handleNextEpisode}
-                  style={styles.controlBtn}
-                >
-                  {() => <MaterialCommunityIcons name="skip-next" size={24} color="#FFFFFF" />}
-                </TVFocusablePressable>
-              )}
-
-              {/* Open in VLC */}
-              <TVFocusablePressable
-                scaleFocused={1.08}
-                focusedBorderColor="#F59E0B"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={openInVLC}
-                style={[styles.controlPillBtn, styles.vlcBtn]}
-              >
-                {() => (
-                  <View style={styles.vlcBtnInner}>
-                    <MaterialCommunityIcons name="vlc" size={20} color="#F59E0B" />
-                    <Text style={styles.vlcText}>VLC</Text>
-                  </View>
-                )}
-              </TVFocusablePressable>
-
-              {/* Audio Selector */}
-              <TVFocusablePressable
-                scaleFocused={1.08}
-                focusedBorderColor="#8A5CF6"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={() => setActiveDialog('audio')}
-                style={styles.controlBtn}
-              >
-                {() => <MaterialCommunityIcons name="volume-high" size={22} color="#FFFFFF" />}
-              </TVFocusablePressable>
-
-              {/* Audio Boost Profile Switcher */}
-              <TVFocusablePressable
-                scaleFocused={1.08}
-                focusedBorderColor="#8A5CF6"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={handleCycleAudioBoost}
-                style={
-                  audioBoostProfile === 'off'
-                    ? styles.controlBtn
-                    : [styles.controlPillBtn, styles.activePillBtn]
-                }
-              >
-                {() => {
-                  const iconName =
-                    audioBoostProfile === 'rich'
-                      ? 'surround-sound'
-                      : audioBoostProfile === 'dialogue'
-                      ? 'account-voice'
-                      : audioBoostProfile === 'cinematic'
-                      ? 'movie-open'
-                      : 'volume-medium';
-                  if (audioBoostProfile === 'off') {
-                    return <MaterialCommunityIcons name={iconName} size={22} color="#9CA3AF" />;
-                  }
-                  const boostLabel =
-                    audioBoostProfile === 'rich'
-                      ? 'Immersive'
-                      : audioBoostProfile === 'cinematic'
-                      ? 'Cinematic'
-                      : 'Dialogue';
-                  return (
-                    <View style={styles.pillInner}>
-                      <MaterialCommunityIcons name={iconName} size={20} color="#A78BFA" />
-                      <Text style={[styles.pillText, styles.activePillText]} numberOfLines={1}>
-                        {boostLabel}
-                      </Text>
-                    </View>
-                  );
-                }}
-              </TVFocusablePressable>
-
-              {/* Subtitles Selector */}
-              <TVFocusablePressable
-                scaleFocused={1.08}
-                focusedBorderColor="#8A5CF6"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={() => setActiveDialog('subtitles')}
-                style={styles.controlPillBtn}
-              >
-                {() => (
-                  <View style={styles.pillInner}>
-                    <MaterialCommunityIcons name="subtitles-outline" size={20} color="#FFFFFF" />
-                    <Text style={styles.pillText}>
-                      {selectedSub.type === SelectedTrackType.DISABLED
-                        ? 'Subtitles Off'
-                        : describeTrackCompact(textTracks[selectedSub.value], 'Subtitles')}
-                    </Text>
-                  </View>
-                )}
-              </TVFocusablePressable>
-
-              {/* Server Selector */}
-              {servers.length > 0 && (
-                <TVFocusablePressable
-                  scaleFocused={1.08}
-                  focusedBorderColor="#8A5CF6"
-                  borderRadius={8}
-                  onFocus={() => resetInactivityTimer()}
-                  onPress={() => setActiveDialog('server')}
-                  style={styles.controlPillBtn}
-                >
-                  {() => (
-                    <View style={styles.pillInner}>
-                      <MaterialCommunityIcons name="server-network" size={20} color="#FFFFFF" />
-                      <Text style={styles.pillText}>Server</Text>
-                    </View>
-                  )}
-                </TVFocusablePressable>
-              )}
-
-              {/* Quality Selector -- label follows the playing stream:
-                  4K / QHD / FHD / HD / SD (Auto until it's known). */}
-              <TVFocusablePressable
-                scaleFocused={1.08}
-                focusedBorderColor="#8A5CF6"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={() => setActiveDialog('quality')}
-                style={styles.controlPillBtn}
-              >
-                {() => (
-                  <View style={styles.pillInner}>
-                    <MaterialCommunityIcons name="tune-variant" size={20} color="#FFFFFF" />
-                    <Text style={styles.pillText}>{qualityBadge}</Text>
-                  </View>
-                )}
-              </TVFocusablePressable>
-
-              {/* Episodes List */}
-              {episodes.length > 0 && (
-                <TVFocusablePressable
-                  scaleFocused={1.08}
-                  focusedBorderColor="#8A5CF6"
-                  borderRadius={8}
-                  onFocus={() => resetInactivityTimer()}
-                  onPress={() => {
-                    setShowEpisodesList(true);
-                    resetInactivityTimer();
-                  }}
-                  style={styles.controlBtn}
-                >
-                  {() => <EpisodesIcon size={22} color="#FFFFFF" />}
-                </TVFocusablePressable>
-              )}
-
-              {/* Aspect Ratio Mode Toggle */}
-              <TVFocusablePressable
-                scaleFocused={1.08}
-                focusedBorderColor="#8A5CF6"
-                borderRadius={8}
-                onFocus={() => resetInactivityTimer()}
-                onPress={toggleAspectRatio}
-                style={styles.controlPillBtn}
-              >
-                {() => (
-                  <View style={styles.pillInner}>
-                    <MaterialCommunityIcons name="aspect-ratio" size={20} color="#FFFFFF" />
-                    <Text style={styles.pillText}>
-                      {resizeMode === 'contain' ? 'FIT' : resizeMode.toUpperCase()}
-                    </Text>
-                  </View>
-                )}
-              </TVFocusablePressable>
-            </View>
-          </View>
-        </View>
-      )}
-
-      {/* D-Pad Navigable Drop-Down Dialog */}
-      <Modal
-        visible={Boolean(activeDialog)}
-        transparent={true}
-        animationType="fade"
-        onRequestClose={() => {
-          if (activeDialog === 'subtitles' && addonPanel) {
-            setAddonPanel(null);
-            return;
-          }
-          setActiveDialog(null);
-          resetInactivityTimer();
-        }}
-      >
-        <View style={styles.dialogBackdrop}>
-          {/* Shrink-wraps its content up to 70% of the screen width (same
-              rule as TVDetailsScreen's Season/Quality picker) -- a short
-              list (e.g. two subtitle tracks) gets a compact card, a long
-              one scrolls inside it; long labels wrap instead of
-              truncating. */}
-          <View
-            style={[
-              styles.dialogBox,
-              {
-                maxWidth: Math.min(windowWidth * 0.7, 900),
-                maxHeight: windowHeight * 0.8,
-              },
-            ]}
-          >
-            <View style={styles.dialogHeader}>
-              <MaterialCommunityIcons
-                name={
-                  activeDialog === 'subtitles'
-                    ? 'closed-caption-outline'
-                    : activeDialog === 'audio'
-                    ? 'volume-high'
-                    : activeDialog === 'server'
-                    ? 'server-network'
-                    : 'quality-high'
-                }
-                size={22}
-                color="#A78BFA"
-              />
-              <View style={styles.dialogHeaderText}>
-                <Text style={styles.dialogTitle}>
-                  {activeDialog === 'subtitles' && (addonPanel ? addonPanel.name : 'Subtitles')}
-                  {activeDialog === 'audio' && 'Audio Tracks'}
-                  {activeDialog === 'server' && 'Select Server'}
-                  {activeDialog === 'quality' && 'Select Quality'}
-                </Text>
-                <Text style={styles.dialogSubtitle}>
-                  {activeDialog === 'subtitles' &&
-                    (addonPanel
-                      ? addonSubsLoading
-                        ? 'Loading...'
-                        : `${addonSubs.length} English subtitles`
-                      : `${textTracks.length + 1 + SUBTITLE_ADDONS.length} options`)}
-                  {activeDialog === 'audio' && `${audioTracks.length} options`}
-                  {activeDialog === 'server' && `${servers.length} options`}
-                  {activeDialog === 'quality' &&
-                    (qualityOptionCount > 0 ? `${qualityOptionCount} options` : 'No options')}
-                </Text>
-              </View>
-            </View>
-            <View style={styles.dialogDivider} />
-
-            <ScrollView
-              style={styles.dialogListScroll}
-              contentContainerStyle={styles.dialogList}
-              showsVerticalScrollIndicator={false}
-            >
-              {activeDialog === 'subtitles' && !addonPanel && (
-                <>
-                  <TVFocusablePressable
-                    hasTVPreferredFocus={true}
-                    scaleFocused={1.02}
-                    focusedBorderColor="#8A5CF6"
-                    borderRadius={10}
-                    onPress={() => {
-                      userChoseSubtitleRef.current = true;
-                      setSelectedSub({ type: SelectedTrackType.DISABLED });
-                      setActiveDialog(null);
-                      resetInactivityTimer();
-                    }}
-                    style={[
-                      styles.dialogItem,
-                      selectedSub.type === SelectedTrackType.DISABLED && styles.dialogItemSelected,
-                    ]}
-                  >
-                    {() => (
-                      <View style={styles.dialogItemInner}>
-                        {/* Full label, wrapped -- never truncated. */}
-                        <Text
-                          style={[
-                            styles.dialogItemText,
-                            selectedSub.type === SelectedTrackType.DISABLED &&
-                              styles.dialogItemTextSelected,
-                          ]}
-                        >
-                          Off / Disabled
-                        </Text>
-                        {selectedSub.type === SelectedTrackType.DISABLED && (
-                          <MaterialCommunityIcons
-                            name="check-circle"
-                            size={20}
-                            color="#A78BFA"
-                            style={styles.dialogItemCheck}
-                          />
-                        )}
-                      </View>
-                    )}
-                  </TVFocusablePressable>
-                  {SUBTITLE_ADDONS.map((addon) => (
-                    <TVFocusablePressable
-                      key={`sub-addon-${addon.manifestUrl}`}
-                      scaleFocused={1.02}
-                      focusedBorderColor="#8A5CF6"
-                      borderRadius={10}
-                      onPress={() => openAddonPanel(addon)}
-                      style={styles.dialogItem}
-                    >
-                      {() => (
-                        <View style={styles.dialogItemInner}>
-                          <Text style={styles.dialogItemText}>{addon.name}</Text>
-                          <MaterialCommunityIcons
-                            name="chevron-right"
-                            size={22}
-                            color="#A78BFA"
-                            style={styles.dialogItemCheck}
-                          />
-                        </View>
-                      )}
-                    </TVFocusablePressable>
-                  ))}
-                  {textTracks.map((trk, i) => {
-                    const isSelected = selectedSub.value === i;
-                    return (
-                      <TVFocusablePressable
-                        key={`sub-${i}`}
-                        scaleFocused={1.02}
-                        focusedBorderColor="#8A5CF6"
-                        borderRadius={10}
-                        onPress={() => {
-                          userChoseSubtitleRef.current = true;
-                          setSelectedSub({ type: SelectedTrackType.INDEX, value: i });
-                          setActiveDialog(null);
-                          resetInactivityTimer();
-                        }}
-                        style={[styles.dialogItem, isSelected && styles.dialogItemSelected]}
-                      >
-                        {() => (
-                          <View style={styles.dialogItemInner}>
-                            <Text
-                              style={[
-                                styles.dialogItemText,
-                                isSelected && styles.dialogItemTextSelected,
-                              ]}
-                            >
-                              {describeTrack(trk, `Subtitle Track ${i + 1}`)}
-                            </Text>
-                            {isSelected && (
-                              <MaterialCommunityIcons
-                                name="check-circle"
-                                size={20}
-                                color="#A78BFA"
-                                style={styles.dialogItemCheck}
-                              />
-                            )}
-                          </View>
-                        )}
-                      </TVFocusablePressable>
-                    );
-                  })}
-                </>
-              )}
-
-              {activeDialog === 'subtitles' && addonPanel && (
-                <>
-                  <TVFocusablePressable
-                    hasTVPreferredFocus={true}
-                    scaleFocused={1.02}
-                    focusedBorderColor="#8A5CF6"
-                    borderRadius={10}
-                    onPress={() => setAddonPanel(null)}
-                    style={styles.dialogItem}
-                  >
-                    {() => (
-                      <View style={styles.dialogItemInner}>
-                        <MaterialCommunityIcons
-                          name="chevron-left"
-                          size={22}
-                          color="#A78BFA"
-                          style={styles.dialogItemCheck}
-                        />
-                        <Text style={[styles.dialogItemText, { flex: 1 }]}>Back</Text>
-                      </View>
-                    )}
-                  </TVFocusablePressable>
-                  {addonSubsLoading && (
-                    <Text style={[styles.dialogItemText, { padding: 14 }]}>
-                      Loading subtitles...
-                    </Text>
-                  )}
-                  {!addonSubsLoading && addonSubsError && (
-                    <Text style={[styles.dialogItemText, { padding: 14 }]}>
-                      {addonSubsError}
-                    </Text>
-                  )}
-                  {addonSubs.map((sub, i) => {
-                    const trackTitle = `${addonPanel.name} - English ${i + 1}`;
-                    const isSelected =
-                      selectedSub.type === SelectedTrackType.INDEX &&
-                      textTracks[selectedSub.value]?.title === trackTitle;
-                    return (
-                      <TVFocusablePressable
-                        key={`addon-sub-${sub.id}-${i}`}
-                        scaleFocused={1.02}
-                        focusedBorderColor="#8A5CF6"
-                        borderRadius={10}
-                        onPress={() => selectAddonSubtitle(addonPanel, sub, i + 1)}
-                        style={[styles.dialogItem, isSelected && styles.dialogItemSelected]}
-                      >
-                        {() => (
-                          <View style={styles.dialogItemInner}>
-                            <Text
-                              style={[
-                                styles.dialogItemText,
-                                isSelected && styles.dialogItemTextSelected,
-                              ]}
-                            >
-                              {`English ${i + 1}`}
-                            </Text>
-                            {isSelected && (
-                              <MaterialCommunityIcons
-                                name="check-circle"
-                                size={20}
-                                color="#A78BFA"
-                                style={styles.dialogItemCheck}
-                              />
-                            )}
-                          </View>
-                        )}
-                      </TVFocusablePressable>
-                    );
-                  })}
-                </>
-              )}
-
-              {activeDialog === 'audio' &&
-                audioTracks.map((trk, i) => {
-                  const isSelected = selectedAudio.value === i;
-                  return (
-                    <TVFocusablePressable
-                      key={`audio-${i}`}
-                      hasTVPreferredFocus={i === 0}
-                      scaleFocused={1.02}
-                      focusedBorderColor="#8A5CF6"
-                      borderRadius={10}
-                      onPress={() => {
-                        setSelectedAudio({ type: SelectedTrackType.INDEX, value: i });
-                        usePlaybackPrefsStore.getState().setAudio(continueWatchingId, {
-                          language: String(trk?.language || trk?.lang || '').toLowerCase(),
-                          title: String(trk?.title || trk?.label || '').trim(),
-                        });
-                        setActiveDialog(null);
-                        resetInactivityTimer();
-                      }}
-                      style={[styles.dialogItem, isSelected && styles.dialogItemSelected]}
-                    >
-                      {() => (
-                        <View style={styles.dialogItemInner}>
-                          <Text
-                            style={[
-                              styles.dialogItemText,
-                              isSelected && styles.dialogItemTextSelected,
-                            ]}
-                          >
-                            {describeTrack(trk, `Audio Track ${i + 1}`)}
-                          </Text>
-                          {isSelected && (
-                            <MaterialCommunityIcons
-                              name="check-circle"
-                              size={20}
-                              color="#A78BFA"
-                              style={styles.dialogItemCheck}
-                            />
-                          )}
-                        </View>
-                      )}
-                    </TVFocusablePressable>
-                  );
-                })}
-
-              {/* Server Options */}
-              {activeDialog === 'server' &&
-                servers.map((srv, i) => {
-                  const isSelected = activeMediaUrl === srv.url;
-                  const row = buildSourceRow(srv, i);
-                  return (
-                    <TVFocusablePressable
-                      key={`server-${i}`}
-                      hasTVPreferredFocus={i === 0}
-                      scaleFocused={1.02}
-                      focusedBorderColor="#8A5CF6"
-                      borderRadius={10}
-                      onPress={() => {
-                        const resumeAt = currentProgRef.current.currentTime || currentTime;
-                        pendingRecoverySeekRef.current = resumeAt;
-                        setActiveMediaUrl(srv.url);
-                        setActiveHeaders(srv.headers);
-                        setActiveSourceType(srv.sourceType);
-                        setActiveDrm(srv.drm);
-                        onSelectServer?.(srv.url);
-                        usePlaybackPrefsStore.getState().setSource(continueWatchingId, srv);
-                        setActiveDialog(null);
-                        resetInactivityTimer();
-                      }}
-                      style={[styles.dialogItem, isSelected && styles.dialogItemSelected]}
-                    >
-                      {() => (
-                        <DialogRowBody title={row.title} chips={row.chips} selected={isSelected} />
-                      )}
-                    </TVFocusablePressable>
-                  );
-                })}
-
-              {/* Quality Options: the sources (server + quality + tags) and,
-                  when the stream reports several resolutions, the video
-                  tracks -- same two lists as the mobile Server/Quality tabs. */}
-              {activeDialog === 'quality' && (
-                <>
-                  {usableQualities.length > 0 && hasTrackChoices && (
-                    <Text style={styles.dialogSectionLabel}>Sources</Text>
-                  )}
-                  {usableQualities.map((q, i) => {
-                    const isSelected = activeMediaUrl === q.url;
-                    const row = buildSourceRow(q, i);
-                    return (
-                      <TVFocusablePressable
-                        key={`quality-${i}`}
-                        hasTVPreferredFocus={i === 0}
-                        scaleFocused={1.02}
-                        focusedBorderColor="#8A5CF6"
-                        borderRadius={10}
-                        onPress={() => {
-                          const resumeAt = currentProgRef.current.currentTime || currentTime;
-                          pendingRecoverySeekRef.current = resumeAt;
-                          setActiveMediaUrl(q.url);
-                          setActiveHeaders(q.headers);
-                          setActiveSourceType(q.sourceType);
-                          setActiveDrm(q.drm);
-                          onSelectQuality?.(q.url);
-                          usePlaybackPrefsStore.getState().setSource(continueWatchingId, q);
-                          setActiveDialog(null);
-                          resetInactivityTimer();
-                        }}
-                        style={[styles.dialogItem, isSelected && styles.dialogItemSelected]}
-                      >
-                        {() => (
-                          <DialogRowBody title={row.title} chips={row.chips} selected={isSelected} />
-                        )}
-                      </TVFocusablePressable>
-                    );
-                  })}
-
-                  {hasTrackChoices && (
-                    <>
-                      {usableQualities.length > 0 && (
-                        <Text style={styles.dialogSectionLabel}>Video quality</Text>
-                      )}
-                      <TVFocusablePressable
-                        hasTVPreferredFocus={usableQualities.length === 0}
-                        scaleFocused={1.02}
-                        focusedBorderColor="#8A5CF6"
-                        borderRadius={10}
-                        onPress={() => {
-                          setSelectedVideoTrack({ type: SelectedVideoTrackType.AUTO });
-                          setSelectedTrackListIdx(null);
-                          setActiveDialog(null);
-                          resetInactivityTimer();
-                        }}
-                        style={[
-                          styles.dialogItem,
-                          selectedTrackListIdx === null && styles.dialogItemSelected,
-                        ]}
-                      >
-                        {() => (
-                          <DialogRowBody
-                            title="Auto"
-                            detail="Adaptive bitrate"
-                            selected={selectedTrackListIdx === null}
-                          />
-                        )}
-                      </TVFocusablePressable>
-
-                      {videoTracks.map((track: any, i: number) => {
-                        const isSelected = selectedTrackListIdx === i;
-                        const info = describeVideoTrack(track);
-                        return (
-                          <TVFocusablePressable
-                            key={`vtrack-${i}`}
-                            scaleFocused={1.02}
-                            focusedBorderColor="#8A5CF6"
-                            borderRadius={10}
-                            onPress={() => {
-                              if (typeof track.index === 'number' && track.index >= 0) {
-                                setSelectedVideoTrack({
-                                  type: SelectedVideoTrackType.INDEX,
-                                  value: String(track.index),
-                                });
-                              } else if (track.height) {
-                                setSelectedVideoTrack({
-                                  type: SelectedVideoTrackType.RESOLUTION,
-                                  value: String(track.height),
-                                });
-                              }
-                              setSelectedTrackListIdx(i);
-                              setActiveDialog(null);
-                              resetInactivityTimer();
-                            }}
-                            style={[styles.dialogItem, isSelected && styles.dialogItemSelected]}
-                          >
-                            {() => (
-                              <DialogRowBody
-                                title={info.title}
-                                chips={info.tier ? [info.tier] : []}
-                                detail={info.detail}
-                                selected={isSelected}
-                              />
-                            )}
-                          </TVFocusablePressable>
-                        );
-                      })}
-                    </>
-                  )}
-
-                  {usableQualities.length === 0 && !hasTrackChoices && (
-                    <Text style={styles.dialogEmptyText}>
-                      {videoTracks.length === 1
-                        ? 'This stream has a single quality'
-                        : videoSize
-                        ? 'No quality options reported for this stream'
-                        : 'Loading video tracks...'}
-                    </Text>
-                  )}
-                </>
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
       {/* "Up Next" Popup -- appears at the outro marker (if the provider
           supplied one) or 120s before the end otherwise. Deliberately has
           no onFocus-driven resetInactivityTimer() calls: it's a self-
@@ -2914,7 +1851,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
         animationType="fade"
         onRequestClose={() => {
           setShowNextUpPopup(false);
-          resetInactivityTimer();
         }}
       >
         <View style={styles.nextUpOverlay} pointerEvents="box-none">
@@ -2977,7 +1913,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
                   borderRadius={10}
                   onPress={() => {
                     setShowNextUpPopup(false);
-                    resetInactivityTimer();
                   }}
                   style={styles.nextUpDismissBtn}
                 >
@@ -3025,7 +1960,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
                 const seekTo = activeSkipPopup.to;
                 setActiveSkipPopup(null);
                 videoRef.current?.seek(seekTo);
-                setCurrentTime(seekTo);
                 currentProgRef.current.currentTime = seekTo;
               }}
               style={styles.skipPopupBtn}
@@ -3052,7 +1986,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
         animationType="fade"
         onRequestClose={() => {
           setShowEpisodesList(false);
-          resetInactivityTimer();
         }}
       >
         <View style={styles.episodesOverlay}>
@@ -3097,7 +2030,6 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
                       if (isCurrent) tryInitialEpisodeScroll();
                     }}
                     onFocus={() => {
-                      resetInactivityTimer();
                       // Held key: jump straight to the target; single press: glide.
                       const now = Date.now();
                       const rapid = now - lastEpisodeFocusAtRef.current < 250;
@@ -3182,295 +2114,6 @@ const styles = StyleSheet.create({
     fontSize: 20,
     textAlign: 'center',
   },
-  controlsWrapper: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 120,
-    justifyContent: 'flex-end',
-  },
-  gradientOverlay: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 120,
-  },
-  seekOverlay: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 120,
-    justifyContent: 'flex-end',
-  },
-  seekIndicatorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 10,
-  },
-  seekIndicatorText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  controlsContent: {
-    paddingHorizontal: 40,
-    paddingBottom: 16,
-    zIndex: 10,
-  },
-  mediaTitle: {
-    color: '#FFFFFF',
-    fontSize: 20,
-    fontWeight: '800',
-    marginBottom: 6,
-    textShadowColor: 'rgba(0,0,0,0.95)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
-  },
-  progressContainer: {
-    marginBottom: 8,
-  },
-  progressHitArea: {
-    paddingVertical: 4,
-    justifyContent: 'center',
-  },
-  progressTrack: {
-    width: '100%',
-    height: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.3)',
-    borderRadius: 2,
-    position: 'relative',
-  },
-  progressTrackFocused: {
-    height: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.5)',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: '#8A5CF6',
-    borderRadius: 2,
-  },
-  progressFillFocused: {
-    backgroundColor: '#A78BFA',
-  },
-  scrubThumb: {
-    position: 'absolute',
-    top: -4,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.5,
-    shadowRadius: 2,
-  },
-  timeRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 4,
-  },
-  timeText: {
-    color: '#D1D5DB',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  controlBtn: {
-    width: 44,
-    height: 44,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  controlPillBtn: {
-    height: 44,
-    paddingHorizontal: 14,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  activePillBtn: {
-    backgroundColor: 'rgba(138, 92, 246, 0.25)',
-  },
-  activePillText: {
-    color: '#A78BFA',
-    fontWeight: '700',
-  },
-  pillInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  pillText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  vlcBtn: {
-    backgroundColor: 'rgba(245, 158, 11, 0.15)',
-    paddingHorizontal: 12,
-  },
-  vlcBtnInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  vlcText: {
-    color: '#F59E0B',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  // Subtitles/audio/server/quality dialog -- deliberately mirrors
-  // TVDetailsScreen's Season/Quality picker (pickerOverlay/pickerBox/
-  // seasonPickerOption* there): a light dim backdrop, a shrink-wrapped
-  // 0.7-opacity card sized off the window (see the inline maxWidth/
-  // maxHeight above), and rows whose labels wrap instead of truncating.
-  dialogBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  dialogBox: {
-    minWidth: 380,
-    backgroundColor: 'rgba(19, 19, 26, 0.7)',
-    borderRadius: 18,
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
-    elevation: 12,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.4,
-    shadowRadius: 20,
-  },
-  dialogHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  dialogHeaderText: {
-    flexShrink: 1,
-  },
-  dialogTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  dialogSubtitle: {
-    color: '#B4B9C4',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  dialogDivider: {
-    height: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    marginTop: 14,
-    marginBottom: 10,
-  },
-  dialogListScroll: {
-    flexGrow: 0,
-    flexShrink: 1,
-  },
-  // Breathing room so a focused (scaled-up) row isn't clipped by the list.
-  dialogList: {
-    paddingHorizontal: 6,
-    paddingVertical: 4,
-  },
-  dialogItem: {
-    backgroundColor: 'rgba(255, 255, 255, 0.07)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.06)',
-    borderRadius: 10,
-    paddingVertical: 13,
-    paddingHorizontal: 16,
-    marginBottom: 8,
-  },
-  dialogItemSelected: {
-    backgroundColor: 'rgba(138, 92, 246, 0.28)',
-    borderColor: '#8A5CF6',
-    borderWidth: 1.5,
-  },
-  dialogItemInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  dialogItemText: {
-    color: '#E5E7EB',
-    fontSize: 15,
-    lineHeight: 21,
-    fontWeight: '600',
-    // Full label, wrapped -- never truncated -- and shrinks to make room
-    // for the check icon on the selected row instead of pushing it off.
-    flexShrink: 1,
-  },
-  dialogItemTextSelected: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-  },
-  dialogItemCheck: {
-    flexShrink: 0,
-  },
-  // Body of a picker row: wrapped title, optional chips + detail line.
-  dialogItemBody: {
-    flexShrink: 1,
-  },
-  dialogChipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 6,
-  },
-  dialogChip: {
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  dialogChipText: {
-    color: '#FFFFFF',
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-  },
-  dialogItemDetail: {
-    color: 'rgba(255, 255, 255, 0.55)',
-    fontSize: 12,
-    lineHeight: 17,
-    marginTop: 4,
-  },
-  dialogSectionLabel: {
-    color: '#B4B9C4',
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
-    marginTop: 6,
-    marginBottom: 8,
-    marginLeft: 4,
-  },
-  dialogEmptyText: {
-    color: '#B4B9C4',
-    fontSize: 14,
-    lineHeight: 20,
-    paddingVertical: 10,
-    paddingHorizontal: 6,
-  },
-
   // ---- "Up Next" popup ----------------------------------------------
   nextUpOverlay: {
     flex: 1,
