@@ -253,7 +253,8 @@ export type SettingsFieldType =
   | 'toggle'
   | 'select'
   | 'multiselect'
-  | 'number';
+  | 'number'
+  | 'button';
 
 export interface SelectOption {
   label: string;
@@ -298,7 +299,15 @@ export interface NumberSettingsField extends BaseSettingsField {
   defaultValue?: number;
 }
 
+export interface ButtonSettingsField extends BaseSettingsField {
+  type: 'button';
+  /** Optional button text; defaults to label. */
+  buttonLabel?: string;
+  defaultValue?: never;
+}
+
 export type SettingsField =
+  | ButtonSettingsField
   | TextSettingsField
   | ToggleSettingsField
   | SelectSettingsField
@@ -315,6 +324,8 @@ export interface ProviderKvStore {
 
 export type ProviderContext = {
   axios: AxiosStatic;
+  /** Existing cookies for this URL; does not open a browser. */
+  getCookies?: (url: string) => Promise<Record<string, string>>;
   Crypto: typeof Crypto;
   getBaseUrl: (providerValue: string) => Promise<string>;
   commonHeaders: Record<string, string>;
