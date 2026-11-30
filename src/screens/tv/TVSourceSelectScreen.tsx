@@ -11,10 +11,14 @@ import { extensionStorage } from '../../lib/storage/extensionStorage';
 import { extensionManager } from '../../lib/services/ExtensionManager';
 import { TVProviderSettingsModal } from '../settings/components/TVProviderSettingsModal';
 
-// Only Torrentio exposes its provider settings on TV. Its schema also
-// carries a skip-timings toggle, which is hidden here because TheIntroDB
-// skip-intro is already always on in this app.
-const SETTINGS_ENABLED_PROVIDERS = ['torrentio'];
+// Any provider whose manifest entry says `hasSettings: true` gets a Settings
+// button here (VMovies server toggles, CNCVerse options, Torrentio, ...).
+// These are always shown too, in case the `hasSettings` flag saved when the
+// provider was installed is missing or stale.
+//
+// Torrentio's schema also carries a skip-timings toggle, which is hidden
+// because TheIntroDB skip-intro is already always on in this app.
+const ALWAYS_SHOW_SETTINGS_PROVIDERS = ['torrentio', 'vega', 'cncverse'];
 const HIDDEN_SETTINGS_KEYS = ['torrentio_skipTimings'];
 
 interface TVSourceSelectScreenProps {
@@ -261,7 +265,8 @@ export const TVSourceSelectScreen: React.FC<TVSourceSelectScreenProps> = ({
               const uninstallKey = `uninstall-${item.value}`;
               const settingsKey = `settings-${item.value}`;
               const showSettings =
-                Boolean(item.hasSettings) && SETTINGS_ENABLED_PROVIDERS.includes(item.value);
+                Boolean(item.hasSettings) ||
+                ALWAYS_SHOW_SETTINGS_PROVIDERS.includes(item.value);
               // Only the first row has nothing else above it -- rows
               // below correctly fall back to Android's default search.
               const upTarget = index === 0 ? manageAddonsHandle ?? undefined : undefined;
