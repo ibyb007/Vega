@@ -436,6 +436,19 @@ export class ProviderManager {
     });
   };
 
+  getCachedSettingsSchema = ({
+    providerValue,
+    sourceAuthor,
+  }: {
+    providerValue: string;
+    sourceAuthor?: string;
+  }): SettingsField[] | undefined => {
+    if (isStremioProvider(providerValue)) {
+      return [];
+    }
+    return this.settingsSchemaCache.get(`${sourceAuthor || ''}:${providerValue}`);
+  };
+
   getSettingsSchema = async ({
     providerValue,
     sourceAuthor,

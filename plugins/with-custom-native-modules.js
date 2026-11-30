@@ -99,6 +99,7 @@ function withCustomNativeModules(config) {
       'VegaBrowsePackage()',
       'VegaDetailsPackage()',
       'WafResolverPackage()',
+      'ProviderHttpPackage()',
     ];
 
     for (const pkg of packagesToAdd) {

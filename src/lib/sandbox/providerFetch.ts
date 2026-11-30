@@ -1,3 +1,4 @@
+import {NativeModules, Platform} from 'react-native';
 import axios, {type AxiosRequestConfig} from 'axios';
 import {headers as commonHeaders} from '../providers/headers';
 import {getCookieHeader, setCookieString} from '../services/cookieManager';
@@ -11,6 +12,10 @@ import {
 import {isPrivateHostname, validateProviderUrl} from './urlGuard';
 
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_REDIRECTS = 10;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+let nextRequestId = 0;
 
 /** `Set-Cookie` is response-only. `Cookie` remains allowed for provider WAF flows. */
 const BLOCKED_REQUEST_HEADERS = new Set(['set-cookie', 'set-cookie2']);
@@ -45,6 +50,49 @@ const normalizeHeaders = (
 
 const hasHeader = (headers: Record<string, string>, name: string): boolean =>
   Object.keys(headers).some(key => key.toLowerCase() === name.toLowerCase());
+
+const deleteHeader = (headers: Record<string, string>, name: string): void => {
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name.toLowerCase()) {
+      delete headers[key];
+    }
+  }
+};
+
+const getHeaderValue = (
+  headers: Record<string, string>,
+  name: string,
+): string | undefined => {
+  const key = Object.keys(headers).find(
+    k => k.toLowerCase() === name.toLowerCase(),
+  );
+  return key ? headers[key] : undefined;
+};
+
+const mergeCookieHeader = (
+  existing: string | undefined,
+  setCookies: string[],
+): string => {
+  const map: Record<string, string> = {};
+  if (existing) {
+    for (const part of existing.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq > 0) {
+        map[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+      }
+    }
+  }
+  for (const raw of setCookies) {
+    const pair = raw.split(';', 1)[0] ?? '';
+    const eq = pair.indexOf('=');
+    if (eq > 0) {
+      map[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+    }
+  }
+  return Object.entries(map)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+};
 
 const toBytes = (data: unknown): Uint8Array => {
   if (data == null) {
@@ -111,7 +159,7 @@ export const providerFetch = async (
     );
     if (cookieKey && headers[cookieKey]) {
       // Sync manual Cookie header into native Android CookieManager so OkHttpClient sends it
-      await setCookieString(url.toString(), headers[cookieKey]);
+      await setCookieString?.(url.toString(), headers[cookieKey]);
     }
     const nativeCookieHeader = await getCookieHeader(url.toString());
     if (nativeCookieHeader) {
@@ -132,6 +180,116 @@ export const providerFetch = async (
         }
       } else {
         headers.Cookie = nativeCookieHeader;
+      }
+    }
+
+    const nativeProviderHttp = NativeModules.ProviderHttpModule;
+    if (Platform.OS === 'android' && nativeProviderHttp?.fetch) {
+      // Native never follows redirects so `redirect: 'manual'` (`maxRedirects: 0`)
+      // returns 3xx + Location untouched and every followed hop is SSRF-checked.
+      const followRedirects = request.redirect !== 'manual';
+      let hopUrl = url;
+      let method = (request.method || 'GET').toUpperCase();
+      let hopBody = body;
+      const requestId = `provider-http-${++nextRequestId}`;
+
+      for (let redirects = 0; ; redirects++) {
+        const options: Record<string, unknown> = {
+          method,
+          headers: Object.entries(headers),
+          redirect: 'manual',
+          timeoutMs: REQUEST_TIMEOUT_MS,
+          requestId,
+        };
+        if (hopBody.kind === 'base64') {
+          options.bodyBase64 = hopBody.value;
+          if (hopBody.contentType) {
+            options.contentType = hopBody.contentType;
+          }
+        } else if (hopBody.kind === 'text') {
+          options.bodyText = hopBody.value;
+        }
+
+        const res = await nativeProviderHttp.fetch(hopUrl.toString(), options);
+        const finalUrl: string = res.url || hopUrl.toString();
+
+        const rawResHeaders = (res.headers || []) as Array<[string, string]>;
+        const location = rawResHeaders.find(
+          pair =>
+            pair && pair.length >= 2 && pair[0].toLowerCase() === 'location',
+        )?.[1];
+
+        if (
+          !followRedirects ||
+          !REDIRECT_STATUSES.has(res.status) ||
+          !location
+        ) {
+          const outHeaders: Array<[string, string]> = [];
+          for (const pair of rawResHeaders) {
+            if (pair && pair.length >= 2) {
+              outHeaders.push(pair);
+              if (pair[0].toLowerCase() === 'set-cookie') {
+                outHeaders.push(['x-set-cookie', pair[1]]);
+              }
+            }
+          }
+          return {
+            status: res.status,
+            statusText: res.statusText || '',
+            url: finalUrl,
+            headers: outHeaders,
+            bodyBase64: res.bodyBase64 || '',
+          };
+        }
+
+        if (redirects >= MAX_REDIRECTS) {
+          throw new Error('Too many provider redirects');
+        }
+
+        let nextUrl: URL;
+        try {
+          nextUrl = validateProviderUrl(new URL(location, hopUrl).toString());
+        } catch {
+          throw new Error('Provider request redirected to a blocked host');
+        }
+
+        if (
+          res.status === 303 ||
+          ((res.status === 301 || res.status === 302) &&
+            method !== 'GET' &&
+            method !== 'HEAD')
+        ) {
+          if (method !== 'HEAD') {
+            method = 'GET';
+          }
+          hopBody = {kind: 'none'};
+          deleteHeader(headers, 'content-type');
+          deleteHeader(headers, 'content-length');
+        }
+
+        if (nextUrl.host !== hopUrl.host) {
+          deleteHeader(headers, 'authorization');
+        }
+
+        const hopSetCookies = ((res.cookies || []) as Array<[string, string]>)
+          .filter(pair => pair && pair.length >= 2)
+          .map(pair => pair[1]);
+        const currentCookie = getHeaderValue(headers, 'cookie');
+        deleteHeader(headers, 'cookie');
+
+        if (nextUrl.hostname === hopUrl.hostname) {
+          const merged = mergeCookieHeader(currentCookie, hopSetCookies);
+          if (merged) {
+            headers.Cookie = merged;
+          }
+        } else {
+          const nextHostCookies = await getCookieHeader(nextUrl.toString());
+          if (nextHostCookies) {
+            headers.Cookie = nextHostCookies;
+          }
+        }
+
+        hopUrl = nextUrl;
       }
     }
 

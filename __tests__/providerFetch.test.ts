@@ -1,5 +1,16 @@
 import {beforeEach, describe, expect, it, jest} from '@jest/globals';
 
+const mockNativeFetch = jest.fn();
+
+jest.mock('react-native', () => ({
+  Platform: {OS: 'android'},
+  NativeModules: {
+    ProviderHttpModule: {
+      fetch: (...args: unknown[]) => mockNativeFetch(...args),
+    },
+  },
+}));
+
 jest.mock('axios', () => ({
   __esModule: true,
   default: {request: jest.fn()},
@@ -7,6 +18,7 @@ jest.mock('axios', () => ({
 
 jest.mock('../src/lib/services/cookieManager', () => ({
   getCookieHeader: jest.fn(),
+  setCookieString: jest.fn(),
 }));
 
 jest.mock('../src/lib/sandbox/rateLimiter', () => ({
@@ -15,6 +27,7 @@ jest.mock('../src/lib/sandbox/rateLimiter', () => ({
   },
 }));
 
+import {NativeModules} from 'react-native';
 import axios from 'axios';
 import {getCookieHeader} from '../src/lib/services/cookieManager';
 import {providerFetch} from '../src/lib/sandbox/providerFetch';
@@ -30,6 +43,8 @@ const emptyRequest = {
 
 describe('providerFetch cookies', () => {
   beforeEach(() => {
+    mockNativeFetch.mockReset();
+    (NativeModules as any).ProviderHttpModule = undefined;
     mockAxiosRequest.mockReset();
     mockGetCookieHeader.mockReset();
     mockGetCookieHeader.mockResolvedValue('');
@@ -92,5 +107,73 @@ describe('providerFetch cookies', () => {
         }),
       }),
     );
+  });
+});
+
+describe('providerFetch native ProviderHttpModule redirects', () => {
+  beforeEach(() => {
+    mockNativeFetch.mockReset();
+    (NativeModules as any).ProviderHttpModule = {fetch: mockNativeFetch};
+    mockGetCookieHeader.mockReset();
+    mockGetCookieHeader.mockResolvedValue('');
+  });
+
+  it('returns 302 and Location without following when redirect is manual', async () => {
+    mockNativeFetch.mockResolvedValueOnce({
+      status: 302,
+      statusText: 'Found',
+      url: 'https://vegadrive.example/d/abc/buzzheavier',
+      headers: [['location', 'https://buzzheavier.example/xyz']],
+      bodyBase64: '',
+      cookies: [],
+    });
+
+    const res = await providerFetch('https://vegadrive.example/d/abc/buzzheavier', {
+      method: 'GET',
+      headers: [],
+      body: {kind: 'none'},
+      redirect: 'manual',
+    });
+
+    expect(mockNativeFetch).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(302);
+    expect(res.headers).toContainEqual(['location', 'https://buzzheavier.example/xyz']);
+  });
+
+  it('follows redirects hop-by-hop and carries same-host cookies when redirect is follow', async () => {
+    mockNativeFetch
+      .mockResolvedValueOnce({
+        status: 302,
+        statusText: 'Found',
+        url: 'https://vegadrive.example/s/abc',
+        headers: [['Location', '/s/abc/step2']],
+        bodyBase64: '',
+        cookies: [['https://vegadrive.example/s/abc', 'vd_session=123; Path=/']],
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        statusText: 'OK',
+        url: 'https://vegadrive.example/s/abc/step2',
+        headers: [['Content-Type', 'text/html']],
+        bodyBase64: '',
+        cookies: [],
+      });
+
+    const res = await providerFetch('https://vegadrive.example/s/abc', {
+      method: 'GET',
+      headers: [],
+      body: {kind: 'none'},
+      redirect: 'follow',
+    });
+
+    expect(mockNativeFetch).toHaveBeenCalledTimes(2);
+    expect(mockNativeFetch.mock.calls[1][0]).toBe('https://vegadrive.example/s/abc/step2');
+    expect(mockNativeFetch.mock.calls[1][1]).toEqual(
+      expect.objectContaining({
+        headers: expect.arrayContaining([['Cookie', 'vd_session=123']]),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.url).toBe('https://vegadrive.example/s/abc/step2');
   });
 });

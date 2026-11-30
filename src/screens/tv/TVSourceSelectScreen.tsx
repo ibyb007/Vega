@@ -7,19 +7,21 @@ import { NavRail } from '../../lib/native/NavRail';
 import { useTVEntryFocus } from '../../lib/tv/useTVEntryFocus';
 import useContentStore from '../../lib/zustand/contentStore';
 import { Provider } from '../../lib/providers/types';
+import { filterVisibleProviderSettings } from '../../lib/providers/settingsFilter';
+import { providerManager } from '../../lib/services/ProviderManager';
+import { isStremioProvider } from '../../lib/services/stremioAddon';
 import { extensionStorage } from '../../lib/storage/extensionStorage';
 import { extensionManager } from '../../lib/services/ExtensionManager';
 import { TVProviderSettingsModal } from '../settings/components/TVProviderSettingsModal';
 
-// Any provider whose manifest entry says `hasSettings: true` gets a Settings
-// button here (VMovies server toggles, CNCVerse options, Torrentio, ...).
-// These are always shown too, in case the `hasSettings` flag saved when the
-// provider was installed is missing or stale.
-//
-// Torrentio's schema also carries a skip-timings toggle, which is hidden
-// because TheIntroDB skip-intro is already always on in this app.
-const ALWAYS_SHOW_SETTINGS_PROVIDERS = ['torrentio', 'vega', 'cncverse'];
+// Providers checked for configurable TV settings even if their saved manifest
+// entry is missing `hasSettings: true`. Providers whose schema only contains
+// download-related or skip-timings toggles are hidden automatically.
+const ALWAYS_SHOW_SETTINGS_PROVIDERS = ['torrentio', 'cncverse'];
 const HIDDEN_SETTINGS_KEYS = ['torrentio_skipTimings'];
+
+const getSettingsCacheKey = (item: { value: string; source?: { author?: string } }) =>
+  `${item.source?.author || ''}:${item.value}`;
 
 interface TVSourceSelectScreenProps {
   onNavigateHome?: () => void;
@@ -57,6 +59,63 @@ export const TVSourceSelectScreen: React.FC<TVSourceSelectScreenProps> = ({
   const installedProviders = useContentStore((state) => state.installedProviders) || [];
   const setInstalledProviders = useContentStore((state) => state.setInstalledProviders);
   const [settingsProvider, setSettingsProvider] = useState<any>(null);
+  const [visibleSettingsByProvider, setVisibleSettingsByProvider] = useState<
+    Record<string, boolean>
+  >({});
+
+  const providerSettingsSignature = installedProviders
+    .map(
+      (item: any) =>
+        `${getSettingsCacheKey(item)}:${item.version || ''}:${Boolean(item.hasSettings)}`,
+    )
+    .join('|');
+
+  useEffect(() => {
+    let cancelled = false;
+    const candidates = installedProviders.filter(
+      (item: any) =>
+        !isStremioProvider(item.value) &&
+        (Boolean(item.hasSettings) || ALWAYS_SHOW_SETTINGS_PROVIDERS.includes(item.value)),
+    );
+    if (candidates.length === 0) return;
+
+    Promise.all(
+      candidates.map(async (item: any) => {
+        const key = getSettingsCacheKey(item);
+        try {
+          const schema = await providerManager.getSettingsSchema({
+            providerValue: item.value,
+            sourceAuthor: item.source?.author,
+          });
+          const visible = filterVisibleProviderSettings(schema, HIDDEN_SETTINGS_KEYS);
+          const hasVisible =
+            visible.length > 0 ||
+            (schema.length === 0 && ALWAYS_SHOW_SETTINGS_PROVIDERS.includes(item.value));
+          return [key, hasVisible] as const;
+        } catch {
+          return [key, ALWAYS_SHOW_SETTINGS_PROVIDERS.includes(item.value)] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      setVisibleSettingsByProvider((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [key, hasVisible] of entries) {
+          if (next[key] !== hasVisible) {
+            next[key] = hasVisible;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providerSettingsSignature]);
 
   // Native node handle of the "Add / Manage Addons" button, captured once
   // it mounts (see its ref callback below) so the top row of provider
@@ -264,9 +323,23 @@ export const TVSourceSelectScreen: React.FC<TVSourceSelectScreenProps> = ({
               const cardKey = `provider-${item.value}`;
               const uninstallKey = `uninstall-${item.value}`;
               const settingsKey = `settings-${item.value}`;
-              const showSettings =
-                Boolean(item.hasSettings) ||
-                ALWAYS_SHOW_SETTINGS_PROVIDERS.includes(item.value);
+              const isSettingsCandidate =
+                !isStremioProvider(item.value) &&
+                (Boolean(item.hasSettings) ||
+                  ALWAYS_SHOW_SETTINGS_PROVIDERS.includes(item.value));
+              const settingsCacheKey = getSettingsCacheKey(item);
+              const cachedSchema = isSettingsCandidate
+                ? providerManager.getCachedSettingsSchema({
+                    providerValue: item.value,
+                    sourceAuthor: item.source?.author,
+                  })
+                : undefined;
+              const showSettings = isSettingsCandidate
+                ? visibleSettingsByProvider[settingsCacheKey] ??
+                  (cachedSchema
+                    ? filterVisibleProviderSettings(cachedSchema, HIDDEN_SETTINGS_KEYS).length > 0
+                    : ALWAYS_SHOW_SETTINGS_PROVIDERS.includes(item.value))
+                : false;
               // Only the first row has nothing else above it -- rows
               // below correctly fall back to Android's default search.
               const upTarget = index === 0 ? manageAddonsHandle ?? undefined : undefined;

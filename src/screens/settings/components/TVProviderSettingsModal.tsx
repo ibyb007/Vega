@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { TVFocusablePressable } from '../../../components/tv/TVFocusablePressable';
+import { filterVisibleProviderSettings } from '../../../lib/providers/settingsFilter';
 import { providerManager } from '../../../lib/services/ProviderManager';
 import { providerKvStorage } from '../../../lib/storage/StorageService';
 import { getScopedKvKey } from '../../../lib/sandbox/providerRpc';
@@ -47,12 +48,11 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
     if (!provider) return;
     setLoading(true);
     try {
-      const schema = (
-        await providerManager.getSettingsSchema({
-          providerValue: provider.value,
-          sourceAuthor: provider.source?.author,
-        })
-      ).filter((f) => !hiddenKeys?.includes(f.key));
+      const rawSchema = await providerManager.getSettingsSchema({
+        providerValue: provider.value,
+        sourceAuthor: provider.source?.author,
+      });
+      const schema = filterVisibleProviderSettings(rawSchema, hiddenKeys);
       setFields(schema);
 
       const initial: Record<string, unknown> = {};
