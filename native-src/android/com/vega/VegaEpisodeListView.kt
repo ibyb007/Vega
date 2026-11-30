@@ -170,6 +170,7 @@ class VegaEpisodeListView(private val reactContext: ThemedReactContext) : FrameL
                 selectedKey = rows[idx].key
                 refreshVisibleHighlights()
                 scrollToIndex(idx, animated = false)
+                scheduleLayoutPass()
             }
             if (focusNonceProp > 0 && lastAppliedFocusNonce != focusNonceProp) {
                 lastAppliedFocusNonce = focusNonceProp
@@ -415,6 +416,14 @@ class VegaEpisodeListView(private val reactContext: ThemedReactContext) : FrameL
             }
         }
 
+        override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+            super.onViewAttachedToWindow(holder)
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) {
+                applyHolderSelection(holder, hasListFocus && pos == selectedIndex)
+            }
+        }
+
         override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
             if (holder is EpisodeCardHolder) holder.recycle()
         }
@@ -429,7 +438,16 @@ class VegaEpisodeListView(private val reactContext: ThemedReactContext) : FrameL
         private val bgDrawable = GradientDrawable().apply {
             setColor(Color.parseColor("#16161E"))
             cornerRadius = radiusPx
+        }
+
+        private val borderDrawable = GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            cornerRadius = radiusPx
             setStroke(borderPx, Color.argb(20, 255, 255, 255))
+        }
+
+        private val borderOverlay = View(ctx).apply {
+            background = borderDrawable
         }
 
         private val thumbView = ImageView(ctx).apply {
@@ -624,6 +642,10 @@ class VegaEpisodeListView(private val reactContext: ThemedReactContext) : FrameL
                 body,
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
             )
+            root.addView(
+                borderOverlay,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+            )
         }
 
         fun bind(row: VegaDetailRow, selected: Boolean, onClick: () -> Unit) {
@@ -704,10 +726,11 @@ class VegaEpisodeListView(private val reactContext: ThemedReactContext) : FrameL
         }
 
         fun setSelectedState(selected: Boolean) {
-            bgDrawable.setStroke(
+            borderDrawable.setStroke(
                 borderPx,
                 if (selected) Color.parseColor("#8A5CF6") else Color.argb(20, 255, 255, 255),
             )
+            borderOverlay.invalidate()
             root.scaleX = if (selected) 1.03f else 1.0f
             root.scaleY = if (selected) 1.03f else 1.0f
             root.elevation = if (selected) dpF(10f) else 0f
@@ -835,6 +858,7 @@ class VegaEpisodeListView(private val reactContext: ThemedReactContext) : FrameL
             )
             root.scaleX = if (selected) 1.02f else 1.0f
             root.scaleY = if (selected) 1.02f else 1.0f
+            root.invalidate()
         }
     }
 

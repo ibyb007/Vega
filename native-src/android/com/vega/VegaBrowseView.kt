@@ -333,8 +333,10 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
         if (prevRow != clampedRow) {
             updateRowSelectionVisuals(prevRow)
             scrollVerticalToRow(clampedRow, animated)
+            updateRowSelectionVisuals(clampedRow)
+        } else {
+            updateRowSelectionVisuals(clampedRow, prevCol)
         }
-        updateRowSelectionVisuals(clampedRow, prevCol)
         scrollHorizontalToCol(clampedRow, clampedCol, animated)
 
         if (row.items.isNotEmpty() && clampedCol >= row.items.size - LOAD_MORE_LOOKAHEAD) {
@@ -398,8 +400,12 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
         val rowHolder = verticalRecycler.findViewHolderForAdapterPosition(rowIndex) as? RowViewHolder
         if (rowHolder == null) {
             verticalRecycler.post {
-                (verticalRecycler.findViewHolderForAdapterPosition(rowIndex) as? RowViewHolder)
-                    ?.scrollToCol(colIndex, animated = false)
+                val attached = verticalRecycler.findViewHolderForAdapterPosition(rowIndex) as? RowViewHolder
+                    ?: return@post
+                attached.refreshFocusStates()
+                if (rowIndex == selectedRowIndex) {
+                    attached.ensureColVisible(colIndex)
+                }
             }
             return
         }
@@ -542,6 +548,18 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
             holder.bind(rows[position], position)
         }
 
+        override fun onViewAttachedToWindow(holder: RowViewHolder) {
+            super.onViewAttachedToWindow(holder)
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) {
+                holder.syncRowIndex(pos)
+            }
+            holder.refreshFocusStates()
+            if (holder.isRowIndex(selectedRowIndex)) {
+                holder.ensureColVisible(selectedColIndex)
+            }
+        }
+
         override fun getItemCount(): Int = rows.size
     }
 
@@ -680,20 +698,41 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
             }
         }
 
+        fun syncRowIndex(rowIndex: Int) {
+            boundRowIndex = rowIndex
+            hAdapter.syncRowIndex(rowIndex)
+        }
+
+        fun isRowIndex(rowIndex: Int): Boolean = boundRowIndex == rowIndex
+
+        fun ensureColVisible(col: Int) {
+            if (hRecycler.width <= 0) {
+                hRecycler.post {
+                    if (isRowIndex(selectedRowIndex)) {
+                        scrollToCol(selectedColIndex, animated = true)
+                    }
+                }
+                return
+            }
+            scrollToCol(col, animated = true)
+        }
+
         fun refreshFocusStates() {
+            val currentRowIdx = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: boundRowIndex
             for (i in 0 until hRecycler.childCount) {
                 val child = hRecycler.getChildAt(i)
                 val holder = hRecycler.getChildViewHolder(child)
                 val pos = holder.bindingAdapterPosition
                 if (pos != RecyclerView.NO_POSITION) {
-                    updateCardSelection(holder, boundRowIndex == selectedRowIndex && pos == selectedColIndex)
+                    updateCardSelection(holder, currentRowIdx == selectedRowIndex && pos == selectedColIndex)
                 }
             }
         }
 
         fun refreshCol(col: Int) {
+            val currentRowIdx = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: boundRowIndex
             val holder = hRecycler.findViewHolderForAdapterPosition(col) ?: return
-            updateCardSelection(holder, boundRowIndex == selectedRowIndex && col == selectedColIndex)
+            updateCardSelection(holder, currentRowIdx == selectedRowIndex && col == selectedColIndex)
         }
 
         fun scrollToCol(col: Int, animated: Boolean) {
@@ -771,6 +810,10 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
             notifyDataSetChanged()
         }
 
+        fun syncRowIndex(nextRowIndex: Int) {
+            rowIndex = nextRowIndex
+        }
+
         override fun getItemViewType(position: Int): Int {
             val r = row ?: return VIEW_TYPE_SKELETON
             if (r.items.isEmpty() && r.loading) return VIEW_TYPE_SKELETON
@@ -817,6 +860,17 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
                         emitCurrentItemAction("onVegaItemPress")
                     }
                 }
+            }
+        }
+
+        override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+            super.onViewAttachedToWindow(holder)
+            val pos = holder.bindingAdapterPosition
+            if (pos == RecyclerView.NO_POSITION) return
+            val active = hasBrowseFocus && rowIndex == selectedRowIndex && pos == selectedColIndex
+            when (holder) {
+                is PosterCardHolder -> holder.setSelectedState(active)
+                is LiveCardHolder -> holder.setSelectedState(active)
             }
         }
 
@@ -991,6 +1045,7 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
             root.scaleX = if (selected) 1.05f else 1.0f
             root.scaleY = if (selected) 1.05f else 1.0f
             root.elevation = if (selected) dpF(12f) else 0f
+            root.invalidate()
         }
 
         fun recycle() {
@@ -1159,6 +1214,7 @@ class VegaBrowseView(private val reactContext: ThemedReactContext) : FrameLayout
             root.scaleX = if (selected) 1.05f else 1.0f
             root.scaleY = if (selected) 1.05f else 1.0f
             root.elevation = if (selected) dpF(12f) else 0f
+            root.invalidate()
         }
 
         fun recycle() {

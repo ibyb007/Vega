@@ -233,6 +233,16 @@ class VegaCreditsRowView(private val reactContext: ThemedReactContext) : FrameLa
             }
         }
 
+        override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+            super.onViewAttachedToWindow(holder)
+            if (holder is CreditHolder) {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    holder.setSelectedState(hasRowFocus && pos == selectedIndex)
+                }
+            }
+        }
+
         override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
             if (holder is CreditHolder) holder.recycle()
         }
@@ -374,6 +384,7 @@ class VegaCreditsRowView(private val reactContext: ThemedReactContext) : FrameLa
             bg.setStroke(borderPx, if (selected) Color.parseColor("#8A5CF6") else Color.TRANSPARENT)
             root.scaleX = if (selected) 1.06f else 1.0f
             root.scaleY = if (selected) 1.06f else 1.0f
+            root.invalidate()
         }
 
         fun recycle() {
