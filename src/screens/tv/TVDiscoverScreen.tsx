@@ -250,6 +250,8 @@ const EMPTY_ITEMS: CatalogMediaItem[] = [];
 const ROW_LOOKAHEAD = 3;
 const POSTER_CARD_WIDTH = 132;
 const POSTER_CARD_HEIGHT = 198;
+export const SOURCE_CARD_WIDTH = 104;
+export const SOURCE_CARD_HEIGHT = 156;
 const posterItemKey = (rowKey: string, index: number, id: string) =>
   `${rowKey}@@${index}@@${id}`;
 // Top of the rows' viewport (the hero shows above it).
@@ -3053,20 +3055,20 @@ export const styles = StyleSheet.create({
   },
   cleanHeaderContainer: {
     maxWidth: 720,
-    marginBottom: 20,
+    marginBottom: 12,
     backgroundColor: 'transparent',
   },
   targetLogo: {
-    width: 320,
-    height: 100,
-    marginBottom: 12,
+    width: 280,
+    height: 80,
+    marginBottom: 8,
     alignSelf: 'flex-start',
   },
   targetTitle: {
     color: '#FFFFFF',
-    fontSize: 34,
+    fontSize: 30,
     fontWeight: '900',
-    marginBottom: 6,
+    marginBottom: 4,
     letterSpacing: -0.3,
     textShadowColor: 'rgba(0, 0, 0, 0.95)',
     textShadowOffset: { width: 0, height: 2 },
@@ -3076,7 +3078,7 @@ export const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginBottom: 8,
+    marginBottom: 6,
   },
   ratingBadge: {
     backgroundColor: '#F59E0B',
@@ -3102,7 +3104,7 @@ export const styles = StyleSheet.create({
   targetOverview: {
     color: '#FFFFFF',
     fontSize: 13,
-    lineHeight: 20,
+    lineHeight: 18,
     // Narrower than cleanHeaderContainer's 720dp cap so the synopsis wraps
     // into more, shorter rows instead of one very wide line stretching
     // across a big chunk of the screen -- the logo/title/badges above keep
@@ -3115,8 +3117,8 @@ export const styles = StyleSheet.create({
  targetCastText: {
     color: '#DDE00B',
     fontSize: 12,
-    lineHeight: 18,
-    marginTop: 6,
+    lineHeight: 16,
+    marginTop: 4,
     maxWidth: 460,
     textShadowColor: 'rgba(0, 0, 0, 0.95)',
     textShadowOffset: { width: 0, height: 2 },
@@ -3130,13 +3132,13 @@ export const styles = StyleSheet.create({
     textShadowRadius: 6,
   },
   sectionContainer: {
-    marginBottom: 24,
+    marginBottom: 16,
   },
   sectionHeader: {
     color: '#FFFFFF',
     fontSize: 18,
     fontWeight: '700',
-    marginBottom: 12,
+    marginBottom: 8,
     letterSpacing: 0.2,
   },
   loadingRow: {
@@ -3166,21 +3168,21 @@ export const styles = StyleSheet.create({
   },
   sourcesLoadingTail: {
     width: 44,
-    height: POSTER_CARD_HEIGHT,
+    height: SOURCE_CARD_HEIGHT,
     alignItems: 'center',
     justifyContent: 'center',
   },
   sourceCard: {
-    width: POSTER_CARD_WIDTH,
-    height: POSTER_CARD_HEIGHT,
+    width: SOURCE_CARD_WIDTH,
+    height: SOURCE_CARD_HEIGHT,
     backgroundColor: '#16161E',
     borderRadius: 12,
   },
   // Explicit pixel dimensions on inner/poster (matching hCardInner/hCardImage)
   // because Fabric collapses flex:1 / 100% children inside Pressable on re-render.
   sourceCardInner: {
-    width: POSTER_CARD_WIDTH - 6,
-    height: POSTER_CARD_HEIGHT - 6,
+    width: SOURCE_CARD_WIDTH - 6,
+    height: SOURCE_CARD_HEIGHT - 6,
     borderRadius: 9,
     overflow: 'hidden',
   },
@@ -3188,15 +3190,15 @@ export const styles = StyleSheet.create({
     position: 'absolute',
     top: 0,
     left: 0,
-    width: POSTER_CARD_WIDTH - 6,
-    height: POSTER_CARD_HEIGHT - 6,
+    width: SOURCE_CARD_WIDTH - 6,
+    height: SOURCE_CARD_HEIGHT - 6,
     borderRadius: 9,
     borderWidth: 2,
     borderColor: '#8A5CF6',
   },
   sourcePoster: {
-    width: POSTER_CARD_WIDTH - 6,
-    height: POSTER_CARD_HEIGHT - 6,
+    width: SOURCE_CARD_WIDTH - 6,
+    height: SOURCE_CARD_HEIGHT - 6,
   },
   sourceBadge: {
     position: 'absolute',
@@ -3204,12 +3206,12 @@ export const styles = StyleSheet.create({
     left: 0,
     right: 0,
     backgroundColor: 'rgba(10, 10, 14, 0.88)',
-    paddingVertical: 4,
-    paddingHorizontal: 6,
+    paddingVertical: 3,
+    paddingHorizontal: 5,
   },
   sourceBadgeText: {
     color: '#8A5CF6',
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
     textAlign: 'center',
   },

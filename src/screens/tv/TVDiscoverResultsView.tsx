@@ -41,7 +41,14 @@ import {
 } from '../../lib/services/tmdbDetailsService';
 import { parseSeasonNumber, parseEpisodeNumber, isBareEpisodeLabel } from '../../lib/utils/episodeParsing';
 import { getFileSizeLabel, stripFileSize } from '../../lib/utils/fileSize';
-import { styles, SCREEN_WIDTH, SCREEN_HEIGHT, isQualityExcluded, DiscoverResumeHint } from './TVDiscoverScreen';
+import {
+  styles,
+  SCREEN_WIDTH,
+  SCREEN_HEIGHT,
+  SOURCE_CARD_HEIGHT,
+  isQualityExcluded,
+  DiscoverResumeHint,
+} from './TVDiscoverScreen';
 
 // ---------------------------------------------------------------------------
 // Horizontal episode cards + director / cast -- the same look as
@@ -207,8 +214,9 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
   const backFocusedRef = useRef(false);
   const hasMovedFromBackRef = useRef(false);
   const sourcesSectionYRef = useRef(0);
+  const sourcesRowYOffsetRef = useRef(0);
   const episodesSectionYRef = useRef(0);
-  const pickerSubBlockBottomRef = useRef(0);
+  const episodesContentBottomRef = useRef(0);
   const resultsScrollYRef = useRef(0);
   const resultsViewportHRef = useRef(SCREEN_HEIGHT);
   const linkPickerRef = useRef<View | null>(null);
@@ -216,20 +224,26 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
 
   const ensurePickerInSight = useCallback(() => {
     if (!pendingEnsurePickerVisibleRef.current) return;
-    if (pickerSubBlockBottomRef.current <= 0 || episodesSectionYRef.current <= 0) return;
+    if (episodesContentBottomRef.current <= 0 || episodesSectionYRef.current <= 0) return;
     pendingEnsurePickerVisibleRef.current = false;
-    // Keep focus on the selected source poster; only scroll down the minimum
-    // needed if Seasons & Quality would otherwise fall below the viewport,
-    // without ever scrolling the selected poster off the top.
+    // Keep focus on the clicked source poster; scroll down just enough so the
+    // episode cards (or play controls) are fully visible below while keeping
+    // the selected source posters visible near the top of the screen.
     const curY = resultsScrollYRef.current;
     const viewH = resultsViewportHRef.current;
-    const pickerBottom = episodesSectionYRef.current + pickerSubBlockBottomRef.current;
-    if (pickerBottom + 16 > curY + viewH) {
-      const maxScrollKeepingSources = Math.max(0, sourcesSectionYRef.current - 16);
-      const neededScroll = pickerBottom + 16 - viewH;
+    const contentBottom = episodesSectionYRef.current + episodesContentBottomRef.current;
+    if (contentBottom + 12 > curY + viewH) {
+      const postersTop = sourcesSectionYRef.current + sourcesRowYOffsetRef.current;
+      const maxScrollKeepingSources = Math.max(
+        0,
+        postersTop + Math.round(SOURCE_CARD_HEIGHT * 0.25),
+      );
+      const neededScroll = contentBottom + 12 - viewH;
       const nextY = Math.min(neededScroll, maxScrollKeepingSources);
       if (nextY > curY) {
-        resultsScrollRef.current?.scrollTo({ x: 0, y: nextY, animated: true });
+        requestAnimationFrame(() => {
+          resultsScrollRef.current?.scrollTo({ x: 0, y: nextY, animated: true });
+        });
       }
     }
   }, [resultsScrollRef]);
@@ -286,7 +300,7 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
 
   useEffect(() => {
     if (!activeSourcePost || !sourceInfo) {
-      pickerSubBlockBottomRef.current = 0;
+      episodesContentBottomRef.current = 0;
       pendingEnsurePickerVisibleRef.current = false;
       return;
     }
@@ -296,10 +310,11 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
       isAwaitingEpisodes ||
       episodesLoading
     ) {
+      episodesContentBottomRef.current = 0;
       return;
     }
     if (consumePendingPickerFocus()) {
-      pendingEnsurePickerVisibleRef.current = hasSeasonPicker;
+      pendingEnsurePickerVisibleRef.current = true;
     }
     ensurePickerInSight();
   }, [
@@ -309,7 +324,6 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
     extractingLink,
     isAwaitingEpisodes,
     episodesLoading,
-    hasSeasonPicker,
     consumePendingPickerFocus,
     ensurePickerInSight,
   ]);
@@ -744,7 +758,7 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
               <Text style={styles.targetGenreText}>{resultsTarget.genres.join(' • ')}</Text>
             ) : null}
           </View>
-          <Text numberOfLines={5} style={styles.targetOverview}>
+          <Text numberOfLines={4} style={styles.targetOverview}>
             {resultsTarget?.overview || 'Select a matched addon source below to view stream links.'}
           </Text>
           {resultsTarget?.cast && resultsTarget.cast.length > 0 ? (
@@ -778,6 +792,9 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
               style={styles.sourcesRowScroll}
               contentContainerStyle={styles.sourcesRow}
               scrollEventThrottle={16}
+              onLayout={(e) => {
+                sourcesRowYOffsetRef.current = e.nativeEvent.layout.y;
+              }}
             >
               {matchedAddonPosts.map((post, idx) => {
                 const isSelected = activeSourcePost?.link === post.link;
@@ -880,16 +897,18 @@ export const TVDiscoverResultsView: React.FC<TVDiscoverResultsViewProps> = ({
                 Could not load details from this source. Try another source above.
               </Text>
             ) : (
-              <View style={styles.pickerSection}>
+              <View
+                style={styles.pickerSection}
+                onLayout={(e) => {
+                  if (!loadingSourceInfo && !extractingLink && !isAwaitingEpisodes && !episodesLoading) {
+                    episodesContentBottomRef.current =
+                      e.nativeEvent.layout.y + e.nativeEvent.layout.height;
+                    ensurePickerInSight();
+                  }
+                }}
+              >
                 {hasSeasonPicker && (
-                  <View
-                    style={styles.subBlock}
-                    onLayout={(e) => {
-                      pickerSubBlockBottomRef.current =
-                        e.nativeEvent.layout.y + e.nativeEvent.layout.height;
-                      ensurePickerInSight();
-                    }}
-                  >
+                  <View style={styles.subBlock}>
                     <Text style={styles.subHeader}>Seasons &amp; Quality</Text>
                     {/* Single trigger button that opens the season/quality
                         picker popup below -- same picker TVDetailsScreen
@@ -1267,7 +1286,7 @@ const local = StyleSheet.create({
   },
   // Clears the pinned back button.
   scrollContentTopClear: {
-    paddingTop: 68,
+    paddingTop: 50,
   },
 
   // Horizontal episode cards.
