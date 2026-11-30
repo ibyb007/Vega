@@ -1,6 +1,7 @@
 export type RpcOperation =
   | 'fetch'
   | 'getBaseUrl'
+  | 'getCookies'
   | 'openWebView'
   | 'crypto'
   | 'kvGet'
