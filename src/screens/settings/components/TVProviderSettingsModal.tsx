@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -12,9 +12,16 @@ import {
 } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { TVFocusablePressable } from '../../../components/tv/TVFocusablePressable';
+import { queryClient } from '../../../lib/client';
+import { clearHeroCache } from '../../../lib/hooks/useHomePageData';
 import { filterVisibleProviderSettings } from '../../../lib/providers/settingsFilter';
 import { providerManager } from '../../../lib/services/ProviderManager';
-import { providerKvStorage } from '../../../lib/storage/StorageService';
+import {
+  STREMIO_ADDON_CATALOG_KEY,
+  STREMIO_HIDE_CATALOGS_KEY,
+  STREMIO_NUVIO_CATALOG_KEY,
+} from '../../../lib/services/stremioAddon';
+import { cacheStorage, providerKvStorage } from '../../../lib/storage/StorageService';
 import { getScopedKvKey } from '../../../lib/sandbox/providerRpc';
 import type { ProviderExtension } from '../../../lib/storage/extensionStorage';
 import type { SettingsField } from '../../../lib/providers/types';
@@ -41,6 +48,8 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
 }) => {
   const [fields, setFields] = useState<SettingsField[]>([]);
   const [values, setValues] = useState<Record<string, unknown>>({});
+  const valuesRef = useRef<Record<string, unknown>>(values);
+  valuesRef.current = values;
   const [loading, setLoading] = useState(false);
   const [runningAction, setRunningAction] = useState<string | null>(null);
 
@@ -86,8 +95,28 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
     }
   }, [visible, provider, loadSchemaAndValues]);
 
-  const handleChange = (key: string, val: unknown) =>
+  const handleChange = (key: string, val: unknown) => {
+    if (
+      val === false &&
+      (key === STREMIO_NUVIO_CATALOG_KEY || key === STREMIO_ADDON_CATALOG_KEY)
+    ) {
+      const otherKey =
+        key === STREMIO_NUVIO_CATALOG_KEY
+          ? STREMIO_ADDON_CATALOG_KEY
+          : STREMIO_NUVIO_CATALOG_KEY;
+      if (valuesRef.current[otherKey] === false) {
+        ToastAndroid.show('Only one catalog can be disabled at once', ToastAndroid.SHORT);
+        return;
+      }
+    }
     setValues((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const invalidateHomeForProvider = (providerValue: string) => {
+    cacheStorage.delete(`homeData${providerValue}`);
+    clearHeroCache(providerValue);
+    queryClient.invalidateQueries({ queryKey: ['homePageData', providerValue] });
+  };
 
   const handleSave = () => {
     if (!provider) return;
@@ -103,6 +132,7 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
         providerKvStorage.setString(scopedKey, JSON.stringify(value));
       }
     }
+    invalidateHomeForProvider(provider.value);
     ToastAndroid.show('Settings saved', ToastAndroid.SHORT);
     onClose();
   };
@@ -118,6 +148,7 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
       if (field.defaultValue !== undefined) defaults[field.key] = field.defaultValue;
     }
     setValues(defaults);
+    invalidateHomeForProvider(provider.value);
     ToastAndroid.show('Reset to defaults', ToastAndroid.SHORT);
   };
 
@@ -285,47 +316,69 @@ export const TVProviderSettingsModal: React.FC<TVProviderSettingsModalProps> = (
 
                 if (field.type === 'multiselect') {
                   const list: string[] = Array.isArray(current) ? (current as string[]) : [];
+                  const visibleOptions =
+                    field.key === STREMIO_HIDE_CATALOGS_KEY
+                      ? field.options.filter((opt) => {
+                          if (
+                            opt.value.startsWith('nuvio|') &&
+                            values[STREMIO_NUVIO_CATALOG_KEY] === false
+                          ) {
+                            return false;
+                          }
+                          if (
+                            opt.value.startsWith('addon|') &&
+                            values[STREMIO_ADDON_CATALOG_KEY] === false
+                          ) {
+                            return false;
+                          }
+                          return true;
+                        })
+                      : field.options;
                   return (
                     <View key={field.key} style={styles.card}>
                       <Text style={styles.label}>{field.label}</Text>
                       {field.description ? <Text style={styles.desc}>{field.description}</Text> : null}
                       <View style={styles.optionList}>
-                        {field.options.map((opt, optIndex) => {
-                          const selected = list.includes(opt.value);
-                          return (
-                            <TVFocusablePressable
-                              key={opt.value}
-                              hasTVPreferredFocus={isFirst && optIndex === 0}
-                              scaleFocused={1.02}
-                              focusedBorderColor={ACCENT}
-                              borderRadius={10}
-                              onPress={() =>
-                                handleChange(
-                                  field.key,
-                                  selected
-                                    ? list.filter((v) => v !== opt.value)
-                                    : [...list, opt.value],
-                                )
-                              }
-                              style={[styles.option, selected && styles.optionSelected]}
-                            >
-                              {() => (
-                                <View style={styles.optionRow}>
-                                  <Text
-                                    style={[styles.optionText, selected && styles.optionTextSelected]}
-                                  >
-                                    {opt.label}
-                                  </Text>
-                                  <MaterialCommunityIcons
-                                    name={selected ? 'checkbox-marked' : 'checkbox-blank-outline'}
-                                    size={20}
-                                    color={selected ? ACCENT : '#6B7280'}
-                                  />
-                                </View>
-                              )}
-                            </TVFocusablePressable>
-                          );
-                        })}
+                        {visibleOptions.length === 0 ? (
+                          <Text style={styles.desc}>No catalog categories available.</Text>
+                        ) : (
+                          visibleOptions.map((opt, optIndex) => {
+                            const selected = list.includes(opt.value);
+                            return (
+                              <TVFocusablePressable
+                                key={opt.value}
+                                hasTVPreferredFocus={isFirst && optIndex === 0}
+                                scaleFocused={1.02}
+                                focusedBorderColor={ACCENT}
+                                borderRadius={10}
+                                onPress={() =>
+                                  handleChange(
+                                    field.key,
+                                    selected
+                                      ? list.filter((v) => v !== opt.value)
+                                      : [...list, opt.value],
+                                  )
+                                }
+                                style={[styles.option, selected && styles.optionSelected]}
+                              >
+                                {() => (
+                                  <View style={styles.optionRow}>
+                                    <Text
+                                      style={[styles.optionText, selected && styles.optionTextSelected]}
+                                    >
+                                      {opt.label}
+                                    </Text>
+                                    <MaterialCommunityIcons
+                                      name={selected ? 'checkbox-marked' : 'checkbox-blank-outline'}
+                                      size={20}
+                                      color={selected ? ACCENT : '#6B7280'}
+                                    />
+                                  </View>
+                                )}
+                              </TVFocusablePressable>
+                            );
+                          })
+                        )}
                       </View>
                     </View>
                   );

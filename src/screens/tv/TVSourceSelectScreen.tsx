@@ -323,8 +323,9 @@ export const TVSourceSelectScreen: React.FC<TVSourceSelectScreenProps> = ({
               const cardKey = `provider-${item.value}`;
               const uninstallKey = `uninstall-${item.value}`;
               const settingsKey = `settings-${item.value}`;
+              const isStremio = isStremioProvider(item.value);
               const isSettingsCandidate =
-                !isStremioProvider(item.value) &&
+                !isStremio &&
                 (Boolean(item.hasSettings) ||
                   ALWAYS_SHOW_SETTINGS_PROVIDERS.includes(item.value));
               const settingsCacheKey = getSettingsCacheKey(item);
@@ -334,7 +335,9 @@ export const TVSourceSelectScreen: React.FC<TVSourceSelectScreenProps> = ({
                     sourceAuthor: item.source?.author,
                   })
                 : undefined;
-              const showSettings = isSettingsCandidate
+              const showSettings = isStremio
+                ? true
+                : isSettingsCandidate
                 ? visibleSettingsByProvider[settingsCacheKey] ??
                   (cachedSchema
                     ? filterVisibleProviderSettings(cachedSchema, HIDDEN_SETTINGS_KEYS).length > 0

@@ -27,7 +27,11 @@ import useContentStore from '../../lib/zustand/contentStore';
 import useContinueWatchingStore from '../../lib/zustand/continueWatchingStore';
 import { useHomePageData } from '../../lib/hooks/useHomePageData';
 import { useNuvioFallbackRows } from '../../lib/hooks/useNuvioFallbackRows';
-import { isStremioProvider, prefetchStremioDetails } from '../../lib/services/stremioAddon';
+import {
+  hasCustomStremioCatalogSettings,
+  isStremioProvider,
+  prefetchStremioDetails,
+} from '../../lib/services/stremioAddon';
 import { providerManager } from '../../lib/services/ProviderManager';
 import { getOrFetchMetadata, prefetchMetadata } from '../../lib/services/metadataCache';
 import { formatEpisodeLabel } from '../../lib/utils/episodeParsing';
@@ -363,7 +367,8 @@ export const TVHomeScreen: React.FC<TVHomeScreenProps> = ({
     !primaryQuery.isLoading &&
     !secondaryBusy &&
     primaryRows.length === 0 &&
-    secondaryRows.length === 0;
+    secondaryRows.length === 0 &&
+    !hasCustomStremioCatalogSettings(provider?.value);
   const nuvio = useNuvioFallbackRows(needsNuvioFallback);
   const nuvioRows = needsNuvioFallback ? nuvio.rows : EMPTY_ROWS;
 

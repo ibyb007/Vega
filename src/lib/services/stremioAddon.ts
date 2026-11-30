@@ -18,15 +18,21 @@ import type {
   Info,
   Link,
   Post,
+  SettingsField,
   Stream,
   TextTracks,
 } from '../providers/types';
+import {getScopedKvKey} from '../sandbox/providerRpc';
+import {providerKvStorage} from '../storage/StorageService';
 import {extensionStorage, ProviderExtension} from '../storage/extensionStorage';
 import {NUVIO_MANIFEST_URL} from './nuvioCatalog';
 import {getFileSizeLabel, formatBytes} from '../utils/fileSize';
 
 export const STREMIO_PROVIDER_PREFIX = 'stremio-';
 export const STREMIO_SOURCE_AUTHOR = 'Stremio addon';
+export const STREMIO_NUVIO_CATALOG_KEY = 'stremio_nuvioCatalogEnabled';
+export const STREMIO_ADDON_CATALOG_KEY = 'stremio_addonCatalogEnabled';
+export const STREMIO_HIDE_CATALOGS_KEY = 'stremio_hideCatalogs';
 const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 const MAX_FALLBACK_ROWS = 10;
 const MAX_ADDON_ROWS = 15;
@@ -200,7 +206,7 @@ export const installStremioAddon = async (
     disabled: false,
     type: 'global',
     installed: true,
-    hasSettings: false,
+    hasSettings: true,
     installedAt: Date.now(),
     lastUpdated: Date.now(),
   };
@@ -238,31 +244,159 @@ const browsableCatalogs = (manifest: AddonManifest): any[] =>
 
 const TYPE_LABEL: Record<string, string> = {movie: 'Movies', series: 'Series'};
 
-export const getStremioCatalog = async (providerValue: string): Promise<Catalog[]> => {
-  const label = (c: any) =>
-    `${c.name || c.id} - ${TYPE_LABEL[c.type] || c.type}`;
+const formatCatalogLabel = (c: any): string =>
+  `${c.name || c.id} - ${TYPE_LABEL[c.type] || c.type}`;
 
-  // The Nuvio catalog is always part of an addon's Home (it brings 16:9
-  // backdrops and synopses with every title); the addon's own catalogs
-  // follow it. A failing Nuvio manifest just leaves the addon's rows.
-  const rows: Catalog[] = [];
-  const usedTitles = new Set<string>();
+const readStremioKv = <T>(providerValue: string, key: string, fallback: T): T => {
+  const raw = providerKvStorage.getString(getScopedKvKey(providerValue, key));
+  if (raw === undefined || raw === null) {
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+};
+
+export const hasCustomStremioCatalogSettings = (
+  providerValue?: string | null,
+): boolean => {
+  if (!isStremioProvider(providerValue) || !providerValue) {
+    return false;
+  }
+  const nuvioEnabled = readStremioKv<boolean>(
+    providerValue,
+    STREMIO_NUVIO_CATALOG_KEY,
+    true,
+  );
+  const hidden = readStremioKv<string[]>(
+    providerValue,
+    STREMIO_HIDE_CATALOGS_KEY,
+    [],
+  );
+  return nuvioEnabled === false || (Array.isArray(hidden) && hidden.length > 0);
+};
+
+export const getStremioSettingsSchema = async (
+  providerValue: string,
+): Promise<SettingsField[]> => {
+  const {manifest} = await loadManifest(getAddonUrl(providerValue));
+  const addonCatalogs = browsableCatalogs(manifest).slice(0, MAX_ADDON_ROWS);
+  const hasAddonCatalogs = addonCatalogs.length > 0;
+  const addonLabel = manifest.name || getProviderDisplayName(providerValue);
+
+  let nuvioCatalogs: any[] = [];
   try {
     const nuvio = await loadManifest(NUVIO_MANIFEST_URL);
-    for (const c of browsableCatalogs(nuvio.manifest).slice(0, MAX_FALLBACK_ROWS)) {
-      usedTitles.add(label(c));
-      rows.push({title: label(c), filter: `nuvio|${c.type}|${c.id}`});
-    }
+    nuvioCatalogs = browsableCatalogs(nuvio.manifest).slice(0, MAX_FALLBACK_ROWS);
   } catch (err) {
-    console.warn('[Stremio] Nuvio catalog unavailable:', err);
+    console.warn('[Stremio] Nuvio catalog unavailable for settings:', err);
   }
 
+  const categoryOptions = [
+    ...nuvioCatalogs.map(c => ({
+      label: hasAddonCatalogs
+        ? `Nuvio · ${formatCatalogLabel(c)}`
+        : formatCatalogLabel(c),
+      value: `nuvio|${c.type}|${c.id}`,
+    })),
+    ...addonCatalogs.map(c => ({
+      label: `${addonLabel} · ${formatCatalogLabel(c)}`,
+      value: `addon|${c.type}|${c.id}`,
+    })),
+  ];
+
+  const fields: SettingsField[] = [];
+  if (hasAddonCatalogs) {
+    fields.push(
+      {
+        key: STREMIO_NUVIO_CATALOG_KEY,
+        type: 'toggle',
+        label: 'Nuvio Catalog',
+        description:
+          'Show Nuvio catalog rows on Home. Only one catalog source can be disabled at once.',
+        defaultValue: true,
+      },
+      {
+        key: STREMIO_ADDON_CATALOG_KEY,
+        type: 'toggle',
+        label: `${addonLabel} Catalog`,
+        description: `Show catalog rows provided by ${addonLabel} on Home. Only one catalog source can be disabled at once.`,
+        defaultValue: true,
+      },
+    );
+  }
+
+  fields.push({
+    key: STREMIO_HIDE_CATALOGS_KEY,
+    type: 'multiselect',
+    label: 'Hide catalogs',
+    description:
+      'Catalog categories you never browse on Home.',
+    options: categoryOptions,
+    defaultValue: [],
+  });
+
+  return fields;
+};
+
+export const getStremioCatalog = async (providerValue: string): Promise<Catalog[]> => {
   const {manifest} = await loadManifest(getAddonUrl(providerValue));
-  for (const c of browsableCatalogs(manifest).slice(0, MAX_ADDON_ROWS)) {
-    const title = usedTitles.has(label(c))
-      ? `${manifest.name} - ${label(c)}`
-      : label(c);
-    rows.push({title, filter: `addon|${c.type}|${c.id}`});
+  const addonCatalogs = browsableCatalogs(manifest).slice(0, MAX_ADDON_ROWS);
+  const hasAddonCatalogs = addonCatalogs.length > 0;
+
+  let nuvioEnabled = hasAddonCatalogs
+    ? readStremioKv<boolean>(providerValue, STREMIO_NUVIO_CATALOG_KEY, true) !== false
+    : true;
+  const addonEnabled = hasAddonCatalogs
+    ? readStremioKv<boolean>(providerValue, STREMIO_ADDON_CATALOG_KEY, true) !== false
+    : false;
+
+  // Never allow both catalog sources to be disabled at once.
+  if (hasAddonCatalogs && !nuvioEnabled && !addonEnabled) {
+    nuvioEnabled = true;
+  }
+
+  const hiddenRaw = readStremioKv<unknown>(
+    providerValue,
+    STREMIO_HIDE_CATALOGS_KEY,
+    [],
+  );
+  const hidden = new Set(
+    Array.isArray(hiddenRaw) ? hiddenRaw.map(v => String(v)) : [],
+  );
+
+  // The Nuvio catalog comes first when enabled (it brings 16:9 backdrops and
+  // synopses with every title); the addon's own catalogs follow it. A failing
+  // Nuvio manifest just leaves the addon's rows.
+  const rows: Catalog[] = [];
+  const usedTitles = new Set<string>();
+  if (nuvioEnabled) {
+    try {
+      const nuvio = await loadManifest(NUVIO_MANIFEST_URL);
+      for (const c of browsableCatalogs(nuvio.manifest).slice(0, MAX_FALLBACK_ROWS)) {
+        const filter = `nuvio|${c.type}|${c.id}`;
+        if (hidden.has(filter)) continue;
+        const rowTitle = formatCatalogLabel(c);
+        usedTitles.add(rowTitle);
+        rows.push({title: rowTitle, filter});
+      }
+    } catch (err) {
+      console.warn('[Stremio] Nuvio catalog unavailable:', err);
+    }
+  }
+
+  if (addonEnabled && hasAddonCatalogs) {
+    for (const c of addonCatalogs) {
+      const filter = `addon|${c.type}|${c.id}`;
+      if (hidden.has(filter)) continue;
+      const baseTitle = formatCatalogLabel(c);
+      const title = usedTitles.has(baseTitle)
+        ? `${manifest.name} - ${baseTitle}`
+        : baseTitle;
+      rows.push({title, filter});
+    }
   }
   return rows;
 };

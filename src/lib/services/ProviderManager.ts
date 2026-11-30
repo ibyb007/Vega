@@ -12,6 +12,7 @@ import {
   getStremioEpisodes,
   getStremioMeta,
   getStremioPosts,
+  getStremioSettingsSchema,
   getStremioStreams,
   isStremioProvider,
   searchStremio,
@@ -443,9 +444,6 @@ export class ProviderManager {
     providerValue: string;
     sourceAuthor?: string;
   }): SettingsField[] | undefined => {
-    if (isStremioProvider(providerValue)) {
-      return [];
-    }
     return this.settingsSchemaCache.get(`${sourceAuthor || ''}:${providerValue}`);
   };
 
@@ -456,13 +454,21 @@ export class ProviderManager {
     providerValue: string;
     sourceAuthor?: string;
   }): Promise<SettingsField[]> => {
-    if (isStremioProvider(providerValue)) {
-      return [];
-    }
     const cacheKey = `${sourceAuthor || ''}:${providerValue}`;
     const cached = this.settingsSchemaCache.get(cacheKey);
     if (cached) {
       return cached;
+    }
+
+    if (isStremioProvider(providerValue)) {
+      const schema = await getStremioSettingsSchema(providerValue);
+      const hasPopulatedOptions = schema.some(
+        field => field.type !== 'multiselect' || field.options.length > 0,
+      );
+      if (hasPopulatedOptions) {
+        this.settingsSchemaCache.set(cacheKey, schema);
+      }
+      return schema;
     }
 
     let settingsModule =
