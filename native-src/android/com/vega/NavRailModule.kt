@@ -95,6 +95,45 @@ class NavRailModule(reactContext: ReactApplicationContext) :
         UiThreadUtil.runOnUiThread { NavRailManager.registerRouteHandle(route, null) }
     }
 
+    /**
+     * Sets native Android View `nextFocus*` IDs directly on a mounted view.
+     * Needed for views like RN Fabric `TextInput` (`AndroidTextInput`) whose
+     * JS ViewConfig ignores `nextFocusUp/Down/Left/Right` props.
+     */
+    @ReactMethod
+    fun setViewFocusLinks(
+        reactTag: Double,
+        upTag: Double,
+        downTag: Double,
+        leftTag: Double,
+        rightTag: Double,
+    ) {
+        val tag = reactTag.toInt()
+        val ctx = reactApplicationContext
+        UiThreadUtil.runOnUiThread {
+            try {
+                val uiManager = UIManagerHelper.getUIManagerForReactTag(ctx, tag) ?: return@runOnUiThread
+                val view = uiManager.resolveView(tag) ?: return@runOnUiThread
+                fun resolveId(target: Double): Int {
+                    val t = target.toInt()
+                    if (t <= 0) return android.view.View.NO_ID
+                    if (t == tag) return view.id
+                    return try {
+                        uiManager.resolveView(t)?.id ?: t
+                    } catch (_: Exception) {
+                        t
+                    }
+                }
+                if (upTag >= 0) view.nextFocusUpId = resolveId(upTag)
+                if (downTag >= 0) view.nextFocusDownId = resolveId(downTag)
+                if (leftTag >= 0) view.nextFocusLeftId = resolveId(leftTag)
+                if (rightTag >= 0) view.nextFocusRightId = resolveId(rightTag)
+            } catch (_: Exception) {
+                // View may not be mounted yet.
+            }
+        }
+    }
+
     // NativeEventEmitter bookkeeping methods RN expects to exist, even
     // though we don't need to do anything with them.
     @ReactMethod

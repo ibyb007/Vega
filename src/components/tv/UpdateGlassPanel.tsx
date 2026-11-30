@@ -47,9 +47,9 @@ const toPlainNotes = (notes?: string): string => {
     .trim();
 };
 
-// Glass look (tvBuddy / LiveGlassCard style): translucent dark glass over
-// the live screen without native BlurView, which blanks underlying views on TV.
-const GLASS_FILL_OPACITY = 0.82;
+// Clean liquid glass (LiveGlassCard / TVDetailsScreen style): 70% translucent
+// glass panel floating directly over the live screen with no black scrim.
+const GLASS_FILL_OPACITY = 0.70;
 const ACCENT = '138,92,246';
 
 const formatBytes = (n: number): string => {
@@ -210,7 +210,11 @@ const UpdateGlassPanel = () => {
       <View style={styles.glass}>
         <LinearGradient
           pointerEvents="none"
-          colors={['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.03)', 'rgba(255,255,255,0.08)']}
+          colors={[
+            'rgba(255,255,255,0.22)',
+            'rgba(138,92,246,0.08)',
+            'rgba(255,255,255,0.06)',
+          ]}
           start={{x: 0, y: 0}}
           end={{x: 1, y: 1}}
           style={StyleSheet.absoluteFill}
@@ -219,7 +223,7 @@ const UpdateGlassPanel = () => {
         {/* Download progress: the glass fills left to right. */}
         <Animated.View pointerEvents="none" style={[styles.fillClip, {width: fillWidth}]}>
           <LinearGradient
-            colors={[`rgba(${ACCENT},0.42)`, 'rgba(167,139,250,0.30)']}
+            colors={[`rgba(${ACCENT},0.46)`, 'rgba(167,139,250,0.32)']}
             start={{x: 0, y: 0}}
             end={{x: 1, y: 0}}
             style={StyleSheet.absoluteFill}
@@ -227,6 +231,8 @@ const UpdateGlassPanel = () => {
           <View style={styles.fillEdge} />
         </Animated.View>
 
+        {/* Specular liquid-glass top edge and outer rim. */}
+        <View pointerEvents="none" style={styles.topEdge} />
         <View pointerEvents="none" style={styles.rim} />
 
           <View style={styles.header}>
@@ -379,24 +385,37 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     zIndex: 9999,
     elevation: 24,
-    backgroundColor: 'rgba(0, 0, 0, 0.25)',
+    backgroundColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'flex-start',
-    paddingTop: 18,
+    paddingTop: 16,
     paddingLeft: NATIVE_RAIL_COLLAPSED_WIDTH,
   },
   glass: {
-    width: 660,
+    width: 640,
     maxWidth: '88%',
     borderRadius: 22,
     overflow: 'hidden',
     paddingHorizontal: 22,
-    paddingVertical: 16,
-    backgroundColor: `rgba(14, 18, 28, ${GLASS_FILL_OPACITY})`,
+    paddingVertical: 14,
+    backgroundColor: `rgba(18, 20, 32, ${GLASS_FILL_OPACITY})`,
+    elevation: 16,
+    shadowColor: '#000000',
+    shadowOffset: {width: 0, height: 10},
+    shadowOpacity: 0.45,
+    shadowRadius: 24,
+  },
+  topEdge: {
+    position: 'absolute',
+    top: 0,
+    left: 22,
+    right: 22,
+    height: 1,
+    backgroundColor: 'rgba(255,255,255,0.55)',
   },
   divider: {
     height: 1,
-    backgroundColor: 'rgba(255,255,255,0.20)',
+    backgroundColor: 'rgba(255,255,255,0.16)',
     marginBottom: 10,
   },
   fillClip: {
@@ -417,7 +436,7 @@ const styles = StyleSheet.create({
   rim: {
     ...StyleSheet.absoluteFillObject,
     borderRadius: 22,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.28)',
   },
   header: {flexDirection: 'row', alignItems: 'center', marginBottom: 10},
@@ -468,7 +487,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
   },
   notesText: {
     color: '#F3F4F6',
@@ -494,13 +515,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     borderRadius: 16,
     overflow: 'hidden',
-    backgroundColor: 'rgba(255,255,255,0.12)',
+    backgroundColor: 'rgba(255,255,255,0.14)',
   },
-  btnInnerFocused: {backgroundColor: 'rgba(255,255,255,0.24)'},
+  btnInnerFocused: {backgroundColor: 'rgba(255,255,255,0.26)'},
   btnInnerPrimary: {
-    backgroundColor: `rgba(${ACCENT},0.30)`,
+    backgroundColor: `rgba(${ACCENT},0.42)`,
   },
-  btnInnerPrimaryFocused: {backgroundColor: `rgba(${ACCENT},0.55)`},
+  btnInnerPrimaryFocused: {backgroundColor: `rgba(${ACCENT},0.72)`},
   btnText: {color: '#FFFFFF', fontSize: 14, fontWeight: '800'},
 });
 

@@ -982,6 +982,12 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
     const { input, add, list, done } = modalHandles;
     const downFromTop = modalRows.length > 0 ? list ?? done : done;
     if (input != null) {
+      NavRail.setViewFocusLinks(input, {
+        up: input,
+        left: input,
+        right: add ?? input,
+        down: downFromTop ?? input,
+      });
       (addInputNodeRef.current as any)?.setNativeProps?.({
         nextFocusUp: input,
         nextFocusLeft: input,

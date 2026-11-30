@@ -7,6 +7,13 @@ const { NavRailModule } = NativeModules as {
     setVisible(visible: boolean): void;
     registerRouteHandle(route: string, reactTag: number): void;
     clearRouteHandle(route: string): void;
+    setViewFocusLinks(
+      reactTag: number,
+      upTag: number,
+      downTag: number,
+      leftTag: number,
+      rightTag: number,
+    ): void;
     addListener(eventName: string): void;
     removeListeners(count: number): void;
   };
@@ -53,6 +60,20 @@ export const NavRail = {
 
   clearRouteHandle(route: TVRoute) {
     NavRailModule?.clearRouteHandle(route);
+  },
+
+  setViewFocusLinks(
+    tag: number | null | undefined,
+    links: { up?: number | null; down?: number | null; left?: number | null; right?: number | null },
+  ) {
+    if (tag == null) return;
+    NavRailModule?.setViewFocusLinks(
+      tag,
+      links.up ?? -1,
+      links.down ?? -1,
+      links.left ?? -1,
+      links.right ?? -1,
+    );
   },
 
   onRouteChanged(cb: (route: TVRoute) => void): EmitterSubscription | undefined {
