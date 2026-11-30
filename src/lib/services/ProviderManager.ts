@@ -69,6 +69,7 @@ export class ProviderManager {
     for (const key of Array.from(this.settingsSchemaCache.keys())) {
       if (key.endsWith(`:${providerValue}`)) {
         this.settingsSchemaCache.delete(key);
+        this.settingsActionModules.delete(key);
       }
     }
   }
@@ -408,6 +409,33 @@ export class ProviderManager {
     }
   };
 
+  private readonly settingsActionModules = new Map<string, string>();
+
+  /** Runs a provider settings `button` field (calls `onSettingsAction`). */
+  runSettingsAction = async ({
+    providerValue,
+    sourceAuthor,
+    key,
+  }: {
+    providerValue: string;
+    sourceAuthor?: string;
+    key: string;
+  }): Promise<void> => {
+    const schema = await this.getSettingsSchema({providerValue, sourceAuthor});
+    if (!schema.some(field => field.type === 'button' && field.key === key)) {
+      throw new Error('Unknown provider settings action');
+    }
+    const moduleCode = this.settingsActionModules.get(
+      `${sourceAuthor || ''}:${providerValue}`,
+    );
+    if (!moduleCode) {
+      throw new Error('Provider settings module is unavailable');
+    }
+    await this.executeModule(moduleCode, providerValue, 'onSettingsAction', {
+      key,
+    });
+  };
+
   getSettingsSchema = async ({
     providerValue,
     sourceAuthor,
@@ -465,6 +493,7 @@ export class ProviderManager {
       return [];
     }
 
+    this.settingsActionModules.set(cacheKey, settingsModule);
     try {
       const raw = await this.executeModule<unknown>(
         settingsModule,
