@@ -116,7 +116,12 @@ const headerEntries = (source: unknown): Array<[string, string]> => {
   return entries;
 };
 
-const sandboxFetch = async (input: any, init: any = {}): Promise<Response> => {
+type SandboxResponse = Response & {rawHeaders: Array<[string, string]>};
+
+const sandboxFetch = async (
+  input: any,
+  init: any = {},
+): Promise<SandboxResponse> => {
   const url = typeof input === 'string' ? input : String(input?.url ?? input);
   const merged: Array<[string, string]> = [
     ...headerEntries(input?.headers),
@@ -145,8 +150,19 @@ const sandboxFetch = async (input: any, init: any = {}): Promise<Response> => {
     },
   );
   Object.defineProperty(result, 'url', {value: response.url});
-  return result;
+  // `Response` silently drops Set-Cookie (forbidden response header), so keep
+  // the original pairs for axios providers that read cookies from responses.
+  Object.defineProperty(result, 'rawHeaders', {value: response.headers});
+  return result as SandboxResponse;
 };
+
+// Set-Cookie values may arrive joined with commas; split them without
+// breaking the comma inside an Expires date.
+const splitSetCookie = (value: string): string[] =>
+  value
+    .split(/,(?=\s*[^;,\s]+=)/)
+    .map(part => part.trim())
+    .filter(Boolean);
 
 const sandboxAxiosAdapter: AxiosAdapter = async config => {
   let url = config.url ?? '';
@@ -171,6 +187,18 @@ const sandboxAxiosAdapter: AxiosAdapter = async config => {
 
   const responseHeaders = new AxiosHeaders();
   response.headers.forEach((value, key) => responseHeaders.set(key, value));
+  let setCookies: string[] = [];
+  for (const [key, value] of response.rawHeaders) {
+    const name = key.toLowerCase();
+    if (name === 'set-cookie' || name === 'x-set-cookie') {
+      setCookies.push(...splitSetCookie(value));
+    }
+  }
+  setCookies = Array.from(new Set(setCookies));
+  if (setCookies.length > 0) {
+    responseHeaders.set('set-cookie', setCookies);
+    responseHeaders.set('x-set-cookie', setCookies);
+  }
 
   let data: unknown;
   if (config.responseType === 'arraybuffer') {
@@ -194,7 +222,11 @@ const sandboxAxiosAdapter: AxiosAdapter = async config => {
     statusText: response.statusText,
     headers: responseHeaders,
     config,
-    request: {url, responseURL: response.url},
+    request: {
+      url,
+      responseURL: response.url,
+      res: {responseUrl: response.url},
+    },
   } as any;
 
   if (config.validateStatus && !config.validateStatus(response.status)) {
@@ -235,6 +267,8 @@ const providerContext = Object.freeze({
   commonHeaders: {} as Record<string, string>,
   getBaseUrl: (providerValue: string) =>
     rpc<string>('getBaseUrl', {providerValue}),
+  getCookies: (url: string) =>
+    rpc<Record<string, string>>('getCookies', {url}),
   openWebView: (url: string, options?: unknown) =>
     rpc('openWebView', {url, options}),
   kvStore,
