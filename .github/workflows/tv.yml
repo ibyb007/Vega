@@ -229,7 +229,7 @@ jobs:
           APP_VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
           APP_VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY || vars.TMDB_API_KEY }}
-        run: npx expo prebuild --platform android --clean --no-install
+        run: npm run build:sandbox && npx expo prebuild --platform android --clean --no-install
 
       - name: Decode Release Keystore
         run: |
