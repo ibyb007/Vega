@@ -3,11 +3,21 @@
 // https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/api/responses/manifest.md
 // and .../catalog.md for the shapes being parsed here.
 
+import {
+  buildAddonEndpointUrl,
+  buildCatalogPathWithExtras,
+  normalizeAddonManifestUrl,
+  resolveCatalogDefaultExtras,
+  splitAddonBaseUrl,
+} from './stremioManifest';
+
 export interface StremioCatalogDef {
-  type: string; // 'movie' | 'series' | ...
+  type: string; // 'movie' | 'series' | 'anime' | 'tv' | ...
   id: string;
   name?: string;
-  extra?: { name: string; isRequired?: boolean }[];
+  showInHome?: boolean;
+  extra?: (string | { name: string; isRequired?: boolean; options?: string[]; default?: string })[];
+  extraSupported?: string[];
   extraRequired?: string[];
 }
 
@@ -21,11 +31,12 @@ export interface StremioManifest {
 export interface CatalogMediaItem {
   id: string;
   imdb_id?: string;
-  type: 'movie' | 'series';
+  type: string;
   title: string;
   year?: string;
   poster?: string;
   banner?: string;
+  posterShape?: string;
   overview?: string;
   rating?: string;
   genres?: string[];
@@ -40,10 +51,12 @@ export interface DiscoverCatalog extends StremioCatalogDef {
 
 const manifestCache = new Map<string, Promise<{ manifest: StremioManifest; baseEndpoint: string }>>();
 
-const normalizeManifestUrl = (url: string): string => url.trim();
+const normalizeManifestUrl = (url: string): string => normalizeAddonManifestUrl(url);
 
-const toBaseEndpoint = (manifestUrl: string): string =>
-  manifestUrl.replace(/\/manifest\.json\s*$/i, '').replace(/\/+$/, '');
+const toBaseEndpoint = (manifestUrl: string): string => {
+  const {basePath, query} = splitAddonBaseUrl(manifestUrl);
+  return `${basePath}${query}`;
+};
 
 /**
  * Fetches and validates a Stremio addon manifest. Results are cached per
@@ -65,7 +78,7 @@ export const fetchManifestCatalogs = async (
     let res;
     try {
       res = await fetch(cleanUrl);
-    } catch (err) {
+    } catch {
       throw new Error('Could not reach that manifest URL');
     }
     if (!res.ok) {
@@ -90,7 +103,11 @@ export const fetchManifestCatalogs = async (
 
 export const clearManifestCache = (manifestUrl?: string) => {
   if (manifestUrl) {
-    manifestCache.delete(normalizeManifestUrl(manifestUrl));
+    try {
+      manifestCache.delete(normalizeManifestUrl(manifestUrl));
+    } catch {
+      manifestCache.delete(manifestUrl.trim());
+    }
   } else {
     manifestCache.clear();
   }
@@ -101,26 +118,27 @@ export const fetchCatalogItems = async (
   type: string,
   id: string,
   skip: number = 0,
+  extraArgs?: Record<string, string> | null,
 ): Promise<CatalogMediaItem[]> => {
   try {
-    const url = `${baseEndpoint}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(id)}${
-      skip > 0 ? `/skip=${skip}` : ''
-    }.json`;
+    const path = buildCatalogPathWithExtras(type, id, extraArgs, skip);
+    const url = buildAddonEndpointUrl(baseEndpoint, path);
     const res = await fetch(url);
     if (!res.ok) return [];
     const data = await res.json();
     if (!data?.metas || !Array.isArray(data.metas)) return [];
 
     return data.metas
-      .filter((m: any) => m && (m.name || m.title))
+      .filter((m: any) => m && m.id && (m.name || m.title))
       .map((m: any) => ({
-        id: m.id,
+        id: String(m.id),
         imdb_id: m.imdb_id || (typeof m.id === 'string' && m.id.startsWith('tt') ? m.id : undefined),
-        type: m.type === 'series' ? 'series' : 'movie',
-        title: m.name || m.title || 'Untitled',
+        type: String(m.type || type || 'movie'),
+        title: String(m.name || m.title || 'Untitled'),
         year: m.year ? String(m.year) : m.releaseInfo ? String(m.releaseInfo).slice(0, 4) : undefined,
         poster: m.poster,
-        banner: m.background || m.banner,
+        banner: m.background || m.banner || m.landscapePoster,
+        posterShape: typeof m.posterShape === 'string' ? m.posterShape.toLowerCase() : undefined,
         overview: m.description || m.overview,
         rating: m.imdbRating ? String(m.imdbRating) : undefined,
         genres: m.genres || [],
@@ -141,11 +159,12 @@ export const loadDiscoverCatalogs = async (
 ): Promise<DiscoverCatalog[]> => {
   const results = await Promise.allSettled(
     manifests.map(async ({ url, name }) => {
-      const { manifest, baseEndpoint } = await fetchManifestCatalogs(url);
+      const normalizedUrl = normalizeManifestUrl(url);
+      const { manifest, baseEndpoint } = await fetchManifestCatalogs(normalizedUrl);
       const manifestName = name || manifest.name || 'Addon';
       return manifest.catalogs.map((cat) => ({
         ...cat,
-        manifestUrl: url,
+        manifestUrl: normalizedUrl,
         manifestName,
         baseEndpoint,
       }));
@@ -162,6 +181,10 @@ export const loadDiscoverCatalogs = async (
   });
   return catalogs;
 };
+
+export const getDiscoverCatalogDefaultExtras = (
+  cat: StremioCatalogDef,
+): Record<string, string> | null => resolveCatalogDefaultExtras(cat);
 
 const metaCache = new Map<string, Promise<any | null>>();
 
@@ -184,12 +207,15 @@ export const fetchItemMeta = async (
 
   const request = (async () => {
     try {
-      const url = `${baseEndpoint}/meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+      const url = buildAddonEndpointUrl(
+        baseEndpoint,
+        `meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`,
+      );
       const res = await fetch(url);
       if (!res.ok) return null;
       const data = await res.json();
       return data?.meta || null;
-    } catch (err) {
+    } catch {
       return null;
     }
   })();

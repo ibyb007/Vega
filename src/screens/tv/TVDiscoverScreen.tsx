@@ -49,9 +49,15 @@ import {
   fetchCatalogItems,
   fetchItemMeta,
   clearManifestCache,
+  getDiscoverCatalogDefaultExtras,
   DiscoverCatalog,
   CatalogMediaItem,
 } from '../../lib/services/stremioCatalog';
+import {
+  normalizeAddonManifestUrl,
+  shouldShowCatalogOnHome,
+} from '../../lib/services/stremioManifest';
+import { isHorizontalLiveItem } from '../../lib/tv/cardLayout';
 import {
   isStrictMatch,
   isAmbiguousYearMatch,
@@ -1141,11 +1147,7 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
       setCatalogsLoading(false);
       return;
     }
-    // A catalog that must be given a search text / genre can't be browsed.
-    const needsExtra = (c: DiscoverCatalog) =>
-      (Array.isArray(c.extraRequired) && c.extraRequired.length > 0) ||
-      (Array.isArray(c.extra) && c.extra.some((e) => e?.isRequired));
-    const loaded = (await loadDiscoverCatalogs(list)).filter((c) => !needsExtra(c));
+    const loaded = (await loadDiscoverCatalogs(list)).filter((c) => shouldShowCatalogOnHome(c));
     setCatalogs(loaded);
     if (loaded.length === 0) {
       setCatalogsError('None of your enabled catalogs could be loaded.');
@@ -1189,7 +1191,14 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
       patchRow(key, { loading: true });
       let res: CatalogMediaItem[] = [];
       try {
-        res = (await fetchCatalogItems(cat.baseEndpoint, cat.type, cat.id, 0)) || [];
+        res =
+          (await fetchCatalogItems(
+            cat.baseEndpoint,
+            cat.type,
+            cat.id,
+            0,
+            getDiscoverCatalogDefaultExtras(cat),
+          )) || [];
       } catch {}
       patchRow(key, {
         items: res.slice(0, MAX_ROW_POSTS),
@@ -1210,7 +1219,14 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
       let more: CatalogMediaItem[] = [];
       try {
         // Stremio catalogs page by "skip" = how many posters we already have.
-        more = (await fetchCatalogItems(cat.baseEndpoint, cat.type, cat.id, cur.items.length)) || [];
+        more =
+          (await fetchCatalogItems(
+            cat.baseEndpoint,
+            cat.type,
+            cat.id,
+            cur.items.length,
+            getDiscoverCatalogDefaultExtras(cat),
+          )) || [];
       } catch {}
       const have = new Set(cur.items.map((i) => i.id));
       const fresh = more.filter((i) => !have.has(i.id));
@@ -1280,12 +1296,21 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
           title: catalogDisplayName(cat),
           sourceLabel: cat.manifestName,
           loading: !d || d.loading || !d.loaded,
-          items: (d ? d.items : EMPTY_ITEMS).map((item, idx) => ({
-            id: String(item?.id ?? idx),
-            title: item?.title ?? '',
-            poster: item?.poster ?? '',
-            cardType: 'poster' as const,
-          })),
+          items: (d ? d.items : EMPTY_ITEMS).map((item, idx) => {
+            const isLive = isHorizontalLiveItem(item, {
+              catalogType: cat.type,
+              rowTitle: cat.name || cat.id,
+            });
+            return {
+              id: String(item?.id ?? idx),
+              title: item?.title ?? '',
+              poster: isLive
+                ? String(item?.poster || item?.banner || '')
+                : String(item?.poster ?? ''),
+              cardType: isLive ? ('live' as const) : ('poster' as const),
+              badge: isLive ? 'LIVE' : '',
+            };
+          }),
         };
       }),
     [browseRows, rowData],
@@ -2329,11 +2354,12 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
   }, [screenMode, browseHostKey]);
 
   const handleAddManifest = useCallback(async () => {
-    const url = manifestInput.trim();
-    if (!url) return;
+    const rawUrl = manifestInput.trim();
+    if (!rawUrl) return;
     setAddingManifest(true);
     setAddError(null);
     try {
+      const url = normalizeAddonManifestUrl(rawUrl);
       const loaded = await loadDiscoverCatalogs([{ url }]);
       if (loaded.length === 0) {
         throw new Error('That manifest has no catalogs to show');

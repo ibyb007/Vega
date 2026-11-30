@@ -33,6 +33,7 @@ export interface Post {
   genres?: string[];
   // Optional card hints (used by Live TV style providers).
   aspectRatio?: number | string;
+  posterShape?: 'poster' | 'landscape' | 'square' | string;
   borderRadius?: number;
   tag?: string;
   cornerTag?: string;

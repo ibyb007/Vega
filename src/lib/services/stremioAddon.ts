@@ -26,6 +26,15 @@ import {getScopedKvKey} from '../sandbox/providerRpc';
 import {providerKvStorage} from '../storage/StorageService';
 import {extensionStorage, ProviderExtension} from '../storage/extensionStorage';
 import {NUVIO_MANIFEST_URL} from './nuvioCatalog';
+import {
+  buildAddonEndpointUrl,
+  buildCatalogPathWithExtras,
+  catalogSupportsExtra,
+  normalizeAddonManifestUrl,
+  resolveCatalogDefaultExtras,
+  shouldShowCatalogOnHome,
+  splitAddonBaseUrl,
+} from './stremioManifest';
 import {getFileSizeLabel, formatBytes} from '../utils/fileSize';
 
 export const STREMIO_PROVIDER_PREFIX = 'stremio-';
@@ -35,7 +44,7 @@ export const STREMIO_ADDON_CATALOG_KEY = 'stremio_addonCatalogEnabled';
 export const STREMIO_HIDE_CATALOGS_KEY = 'stremio_hideCatalogs';
 const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 const MAX_FALLBACK_ROWS = 10;
-const MAX_ADDON_ROWS = 15;
+const MAX_ADDON_ROWS = 40;
 
 export const isStremioProvider = (providerValue?: string | null): boolean =>
   !!providerValue && providerValue.startsWith(STREMIO_PROVIDER_PREFIX);
@@ -58,7 +67,7 @@ export const getProviderDisplayName = (providerValue?: string | null): string =>
 /** True for text that should be installed as a Stremio addon, not a repo. */
 export const looksLikeStremioManifest = (input: string): boolean => {
   const t = input.trim();
-  return /^stremio:\/\//i.test(t) || /manifest\.json(\?.*)?$/i.test(t);
+  return /^stremio:\/\//i.test(t) || /manifest\.json(\?.*)?\/?$/i.test(t);
 };
 
 // ---------------------------------------------------------------------------
@@ -86,19 +95,12 @@ const fetchJson = async (
   }
 };
 
-const toBase = (manifestUrl: string): string =>
-  manifestUrl.replace(/\/manifest\.json(\?.*)?\s*$/i, '').replace(/\/+$/, '');
-
-const normalizeManifestUrl = (raw: string): string => {
-  let url = raw.trim();
-  if (/^stremio:\/\//i.test(url)) {
-    url = url.replace(/^stremio:\/\//i, 'https://');
-  }
-  if (!/^https?:\/\//i.test(url)) {
-    throw new Error('Addon URL must start with http(s):// or stremio://');
-  }
-  return url;
+const toBase = (manifestUrl: string): string => {
+  const {basePath, query} = splitAddonBaseUrl(manifestUrl);
+  return `${basePath}${query}`;
 };
+
+const normalizeManifestUrl = (raw: string): string => normalizeAddonManifestUrl(raw);
 
 const hashString = (s: string): string => {
   let h = 5381;
@@ -226,26 +228,30 @@ export const installStremioAddon = async (
 // Catalogs
 // ---------------------------------------------------------------------------
 
-const needsExtra = (cat: any): boolean => {
-  if (Array.isArray(cat?.extraRequired) && cat.extraRequired.length > 0) return true;
-  return Array.isArray(cat?.extra) && cat.extra.some((e: any) => e?.isRequired);
-};
-
-const supportsSearch = (cat: any): boolean => {
-  if (Array.isArray(cat?.extraSupported) && cat.extraSupported.includes('search')) return true;
-  if (Array.isArray(cat?.extra) && cat.extra.some((e: any) => e?.name === 'search')) return true;
-  return Array.isArray(cat?.extraRequired) && cat.extraRequired.includes('search');
-};
-
 const isMediaType = (t: string) => t === 'movie' || t === 'series';
 
 const browsableCatalogs = (manifest: AddonManifest): any[] =>
-  manifest.catalogs.filter(c => c && c.id && isMediaType(c.type) && !needsExtra(c));
+  manifest.catalogs.filter(c => shouldShowCatalogOnHome(c));
 
-const TYPE_LABEL: Record<string, string> = {movie: 'Movies', series: 'Series'};
+const TYPE_LABEL: Record<string, string> = {
+  movie: 'Movies',
+  series: 'Series',
+  anime: 'Anime',
+  tv: 'Live TV',
+  channel: 'Channels',
+  channels: 'Channels',
+  events: 'Events',
+  event: 'Events',
+};
+
+const formatTypeLabel = (type: string): string => {
+  const key = String(type || '').trim().toLowerCase();
+  if (TYPE_LABEL[key]) return TYPE_LABEL[key];
+  return key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Catalog';
+};
 
 const formatCatalogLabel = (c: any): string =>
-  `${c.name || c.id} - ${TYPE_LABEL[c.type] || c.type}`;
+  `${c.name || c.id} - ${formatTypeLabel(c.type)}`;
 
 const readStremioKv = <T>(providerValue: string, key: string, fallback: T): T => {
   const raw = providerKvStorage.getString(getScopedKvKey(providerValue, key));
@@ -406,21 +412,26 @@ export const getStremioCatalog = async (providerValue: string): Promise<Catalog[
 const catalogHints = new Map<string, {rating?: string; year?: string}>();
 
 const toPost = (m: any, fallbackType: string): Post | null => {
-  const title = m?.name || m?.title;
-  if (!m?.id || !title) return null;
-  const background = m.background || m.banner || undefined;
+  const title = String(m?.name || m?.title || '').trim();
+  const id = m?.id != null ? String(m.id).trim() : '';
+  if (!id || !title) return null;
+  const resolvedType = String(m.type || fallbackType || '').trim() || fallbackType;
+  const background = m.background || m.banner || m.landscapePoster || undefined;
   const rating = m.imdbRating ? String(m.imdbRating) : m.rating ? String(m.rating) : undefined;
   if (rating) {
-    catalogHints.set(`${m.type || fallbackType}/${m.id}`, {rating});
+    catalogHints.set(`${resolvedType}/${id}`, {rating});
   }
+  const posterShape =
+    typeof m.posterShape === 'string' ? m.posterShape.toLowerCase() : undefined;
   return {
-    id: String(m.id),
-    type: String(m.type || fallbackType),
-    title: String(title),
-    link: `${m.type || fallbackType}/${m.id}`,
+    id,
+    type: resolvedType,
+    title,
+    link: `${resolvedType}/${id}`,
     image: m.poster || background || '',
     poster: m.poster || undefined,
     background,
+    posterShape,
     extra: m.description || m.overview || undefined,
     year: m.year
       ? String(m.year)
@@ -466,13 +477,17 @@ export const getStremioPosts = async ({
   const [source, type, ...idParts] = filter.split('|');
   const id = idParts.join('|');
   if (!type || !id) return [];
-  const base =
-    source === 'nuvio'
-      ? (await loadManifest(NUVIO_MANIFEST_URL)).base
-      : (await loadManifest(getAddonUrl(providerValue))).base;
-  const skip = page > 1 ? `/skip=${(page - 1) * 100}` : '';
+  const manifestUrl =
+    source === 'nuvio' ? NUVIO_MANIFEST_URL : getAddonUrl(providerValue);
+  const {manifest} = await loadManifest(manifestUrl);
+  const descriptor = manifest.catalogs.find(
+    c => c && c.id === id && String(c.type) === type,
+  );
+  const extraArgs = descriptor ? resolveCatalogDefaultExtras(descriptor) : {};
+  const skip = page > 1 ? (page - 1) * 100 : 0;
+  const path = buildCatalogPathWithExtras(type, id, extraArgs, skip);
   return fetchMetas(
-    `${base}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(id)}${skip}.json`,
+    buildAddonEndpointUrl(manifestUrl, path),
     type,
     signal,
   );
@@ -540,8 +555,15 @@ export const getStremioDirectMatch = async ({
 
 const searchableFrom = (manifest: AddonManifest, base: string) =>
   manifest.catalogs
-    .filter(c => c && c.id && isMediaType(c.type) && supportsSearch(c))
-    .slice(0, 4)
+    .filter(
+      c =>
+        c &&
+        c.id &&
+        typeof c.type === 'string' &&
+        c.type.trim().length > 0 &&
+        catalogSupportsExtra(c, 'search'),
+    )
+    .slice(0, 6)
     .map(c => ({base, type: c.type as string, id: c.id as string}));
 
 export const searchStremio = async ({
@@ -579,9 +601,10 @@ export const searchStremio = async ({
   const settled = await Promise.allSettled(
     targets.map(t =>
       fetchMetas(
-        `${t.base}/catalog/${encodeURIComponent(t.type)}/${encodeURIComponent(
-          t.id,
-        )}/search=${encodeURIComponent(query)}.json`,
+        buildAddonEndpointUrl(
+          t.base,
+          buildCatalogPathWithExtras(t.type, t.id, {search: query}),
+        ),
         t.type,
         signal,
       ),
@@ -630,7 +653,10 @@ const fetchRawMeta = (providerValue: string, type: string, id: string): Promise<
     if (/^tt\d+/i.test(id) && isMediaType(type)) bases.push(CINEMETA_BASE);
 
     const metaUrl = (base: string) =>
-      `${base}/meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+      buildAddonEndpointUrl(
+        base,
+        `meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`,
+      );
     const hasRating = (m: any) => {
       const n = parseFloat(String(m?.imdbRating ?? m?.rating ?? ''));
       return Number.isFinite(n) && n > 0;
@@ -1030,7 +1056,10 @@ const fetchStreamList = async (
   if (!hasResource(manifest, 'stream')) {
     throw new Error(`${manifest.name} does not provide streams`);
   }
-  const streamUrl = `${base}/stream/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+  const streamUrl = buildAddonEndpointUrl(
+    base,
+    `stream/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`,
+  );
   let data: any;
   try {
     data = await fetchJson(streamUrl, undefined, 30000);

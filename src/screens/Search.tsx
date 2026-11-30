@@ -18,7 +18,7 @@ import {
   LIVE_CARD_HEIGHT,
   LIVE_CARD_RADIUS,
 } from '../components/tv/LiveGlassCard';
-import { isLiveProvider } from '../lib/player/drm';
+import { isHorizontalLiveItem } from '../lib/tv/cardLayout';
 import { useTVEntryFocus } from '../lib/tv/useTVEntryFocus';
 import useContentStore from '../lib/zustand/contentStore';
 import { providerManager } from '../lib/services/ProviderManager';
@@ -674,6 +674,9 @@ export default function TVSearch({
                     >
                       {group.posts.map((item: any, pIndex) => {
                         const posterKey = `poster-${group.provider.value}-${item.link}-${pIndex}`;
+                        const isLive = isHorizontalLiveItem(item, {
+                          providerValue: group.provider.value,
+                        });
                         return (
                           <TVFocusablePressable
                             key={keyFor(posterKey)}
@@ -691,7 +694,7 @@ export default function TVSearch({
                             hasTVPreferredFocus={preferFocus(posterKey)}
                             scaleFocused={1.08}
                             focusedBorderColor="#8A5CF6"
-                            borderRadius={isLiveProvider(group.provider.value) ? LIVE_CARD_RADIUS : 10}
+                            borderRadius={isLive ? LIVE_CARD_RADIUS : 10}
                             onFocus={() => {
                               lastFocusedSearchKey = posterKey;
                               setActiveHero({
@@ -704,10 +707,10 @@ export default function TVSearch({
                             onPress={() => onSelectItem(item)}
                             style={[
                               styles.card,
-                              isLiveProvider(group.provider.value) && styles.cardLive,
+                              isLive && styles.cardLive,
                             ]}
                           >
-                            {({ focused }) => isLiveProvider(group.provider.value) ? (
+                            {({ focused }) => isLive ? (
                               <LiveGlassCard
                                 title={item.title}
                                 image={item.image}
@@ -974,6 +977,7 @@ const styles = StyleSheet.create({
   horizontalRow: {
     gap: 16,
     paddingVertical: 4,
+    alignItems: 'center',
   },
   card: {
     width: 145,

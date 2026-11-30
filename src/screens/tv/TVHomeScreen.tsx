@@ -51,7 +51,7 @@ import {
   VegaBrowseRowPayload,
   focusVegaBrowse,
 } from '../../lib/native/VegaBrowse';
-import { isLiveProvider } from '../../lib/player/drm';
+import { isHorizontalLiveItem } from '../../lib/tv/cardLayout';
 
 // Stable empty fallback.
 const EMPTY_ROWS: any[] = [];
@@ -515,7 +515,7 @@ export const TVHomeScreen: React.FC<TVHomeScreenProps> = ({
         const id = String(ds?.imdb_id || ds?.id || '').trim();
         return /^tt\d+$/i.test(id) ? id.toLowerCase() : null;
       })();
-      const isLiveItem = isLiveProvider(targetProvider);
+      const isLiveItem = isHorizontalLiveItem(item, { providerValue: targetProvider });
       // Nuvio-catalog titles (Home fallback rows and Continue Watching entries
       // played from them) carry the catalog's own banner: use it as the
       // backdrop and don't replace it with Cinemeta's. Metadata (synopsis,
@@ -763,7 +763,13 @@ export const TVHomeScreen: React.FC<TVHomeScreenProps> = ({
           sourceLabel: row.sourceLabel ? String(row.sourceLabel) : undefined,
           isHistory,
           items: (row.Posts || []).map((item: any, pIndex: number) => {
-            const isLive = !isHistory && isLiveProvider(item?.provider);
+            const isLive =
+              !isHistory &&
+              isHorizontalLiveItem(item, {
+                providerValue: item?.provider || provider?.value,
+                rowFilter: row.filter,
+                rowTitle: row.title,
+              });
             const progressPercent =
               item?.duration && item?.position
                 ? Math.min(100, Math.round((item.position / item.duration) * 100))
@@ -772,7 +778,7 @@ export const TVHomeScreen: React.FC<TVHomeScreenProps> = ({
               id: String(item?.infoUrl || item?.link || item?.id || pIndex),
               title: String(item?.title || ''),
               poster: isLive
-                ? String(item?.image || item?.poster || '')
+                ? String(item?.image || item?.poster || item?.background || '')
                 : String(item?.poster || item?.background || item?.image || ''),
               cardType: isLive ? 'live' : isHistory ? 'compact' : 'poster',
               progressPercent,
