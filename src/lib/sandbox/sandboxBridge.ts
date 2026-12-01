@@ -48,9 +48,19 @@ class SandboxBridge {
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private nativeRpcSub: {remove: () => void} | null = null;
   private nativeInitialized = false;
+  private nativeDisabled = false;
+  private nativeSucceeded = false;
+  private nativeFallbackHandler: (() => void) | null = null;
+
+  setNativeFallbackHandler(handler: (() => void) | null): void {
+    this.nativeFallbackHandler = handler;
+  }
 
   /** Registers the native Kotlin headless WebView host (Android). */
   registerNative(runtimeJs: string): boolean {
+    if (this.nativeDisabled) {
+      return false;
+    }
     const native = getNativeSandbox();
     if (!native?.initialize || !native?.invoke) {
       return false;
@@ -240,73 +250,38 @@ class SandboxBridge {
     }
   };
 
-  invoke<T>(params: {
-    moduleCode: string;
-    providerValue: string;
-    exportName?: string;
-    args?: Record<string, unknown>;
-    state: Record<string, unknown>;
-    signal?: AbortSignal;
-  }): Promise<T> {
+  private isNativeSandboxInfraError(message: string): boolean {
+    if (
+      /Provider sandbox (failed to start|render process restarted|was torn down)|Sandbox worker unavailable/i.test(
+        message,
+      )
+    ) {
+      return true;
+    }
+    return !this.nativeSucceeded && /timed out/i.test(message);
+  }
+
+  private triggerNativeFallback(): void {
+    if (this.nativeDisabled) {
+      return;
+    }
+    this.nativeDisabled = true;
+    this.unregisterNative();
+    this.nativeFallbackHandler?.();
+  }
+
+  private invokeInWebView<T>(
+    token: string,
+    params: {
+      moduleCode: string;
+      providerValue: string;
+      exportName?: string;
+      args?: Record<string, unknown>;
+      state: Record<string, unknown>;
+      signal?: AbortSignal;
+    },
+  ): Promise<T> {
     const {moduleCode, providerValue, exportName, args, state, signal} = params;
-
-    if (moduleCode.length > MAX_MODULE_SIZE) {
-      return Promise.reject(new Error('Provider module is too large'));
-    }
-    if (signal?.aborted) {
-      return Promise.reject(new Error('Provider request aborted'));
-    }
-
-    const token = randomToken();
-
-    const native = getNativeSandbox();
-    if (this.nativeInitialized && native?.invoke) {
-      return new Promise<T>((resolve, reject) => {
-        let settled = false;
-        const onAbort = () => {
-          if (settled) return;
-          settled = true;
-          native.cancel?.(token);
-          reject(new Error('Provider request aborted'));
-        };
-        signal?.addEventListener('abort', onAbort, {once: true});
-
-        native
-          .invoke(
-            token,
-            moduleCode,
-            providerValue,
-            exportName ?? null,
-            JSON.stringify(args ?? {}),
-            JSON.stringify(state ?? {}),
-            SANDBOX_INVOKE_TIMEOUT_MS,
-          )
-          .then((raw: string) => {
-            if (settled) return;
-            settled = true;
-            signal?.removeEventListener('abort', onAbort);
-            const parsed = JSON.parse(raw) as Extract<
-              SandboxMessage,
-              {type: 'result'}
-            >;
-            if (parsed.error) {
-              reject(new Error(parsed.error));
-              return;
-            }
-            if (parsed.state) {
-              onStateSaved?.(providerValue, parsed.state);
-            }
-            resolve(parsed.result as T);
-          })
-          .catch((err: unknown) => {
-            if (settled) return;
-            settled = true;
-            signal?.removeEventListener('abort', onAbort);
-            reject(err instanceof Error ? err : new Error(String(err)));
-          });
-      });
-    }
-
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         // The document normally terminates the worker itself; if the whole
@@ -340,6 +315,95 @@ class SandboxBridge {
         timeoutMs: SANDBOX_INVOKE_TIMEOUT_MS,
       });
     });
+  }
+
+  invoke<T>(params: {
+    moduleCode: string;
+    providerValue: string;
+    exportName?: string;
+    args?: Record<string, unknown>;
+    state: Record<string, unknown>;
+    signal?: AbortSignal;
+  }): Promise<T> {
+    const {moduleCode, providerValue, exportName, args, state, signal} = params;
+
+    if (moduleCode.length > MAX_MODULE_SIZE) {
+      return Promise.reject(new Error('Provider module is too large'));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(new Error('Provider request aborted'));
+    }
+
+    const token = randomToken();
+
+    const native = getNativeSandbox();
+    if (!this.nativeDisabled && this.nativeInitialized && native?.invoke) {
+      return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          native.cancel?.(token);
+          reject(new Error('Provider request aborted'));
+        };
+        signal?.addEventListener('abort', onAbort, {once: true});
+
+        const handleFailure = (msg: string, errObj: Error) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          if (
+            !signal?.aborted &&
+            this.nativeFallbackHandler &&
+            this.isNativeSandboxInfraError(msg)
+          ) {
+            console.warn(
+              '[sandboxBridge] Native sandbox unavailable, falling back to WebView:',
+              msg,
+            );
+            this.triggerNativeFallback();
+            this.invokeInWebView<T>(randomToken(), params).then(resolve, reject);
+            return;
+          }
+          reject(errObj);
+        };
+
+        native
+          .invoke(
+            token,
+            moduleCode,
+            providerValue,
+            exportName ?? null,
+            JSON.stringify(args ?? {}),
+            JSON.stringify(state ?? {}),
+            SANDBOX_INVOKE_TIMEOUT_MS,
+          )
+          .then((raw: string) => {
+            if (settled) return;
+            const parsed = JSON.parse(raw) as Extract<
+              SandboxMessage,
+              {type: 'result'}
+            >;
+            if (parsed.error) {
+              handleFailure(parsed.error, new Error(parsed.error));
+              return;
+            }
+            settled = true;
+            this.nativeSucceeded = true;
+            signal?.removeEventListener('abort', onAbort);
+            if (parsed.state) {
+              onStateSaved?.(providerValue, parsed.state);
+            }
+            resolve(parsed.result as T);
+          })
+          .catch((err: unknown) => {
+            const errObj = err instanceof Error ? err : new Error(String(err));
+            handleFailure(errObj.message, errObj);
+          });
+      });
+    }
+
+    return this.invokeInWebView<T>(token, params);
   }
 
   /** Called by the host component when the WebView reloads. */

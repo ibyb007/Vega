@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useRef} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {NativeModules, Platform, View} from 'react-native';
 import {WebView} from 'react-native-webview';
 import type {WebViewMessageEvent} from 'react-native-webview';
@@ -43,6 +43,8 @@ const hasNativeSandbox =
 
 const ProviderSandboxHost = () => {
   const webViewRef = useRef<WebView>(null);
+  const [nativeFailed, setNativeFailed] = useState(false);
+  const useNative = hasNativeSandbox && !nativeFailed;
 
   const inject = useCallback((script: string) => {
     webViewRef.current?.injectJavaScript(script);
@@ -54,18 +56,27 @@ const ProviderSandboxHost = () => {
   }, []);
 
   useEffect(() => {
-    if (hasNativeSandbox && sandboxBridge.registerNative(SANDBOX_RUNTIME)) {
+    sandboxBridge.setNativeFallbackHandler(() => {
+      setNativeFailed(true);
+    });
+    return () => {
+      sandboxBridge.setNativeFallbackHandler(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (useNative && sandboxBridge.registerNative(SANDBOX_RUNTIME)) {
       return () => sandboxBridge.unregisterNative();
     }
     sandboxBridge.register(inject, requestReload);
     return () => sandboxBridge.unregister();
-  }, [inject, requestReload]);
+  }, [inject, requestReload, useNative]);
 
   const onMessage = useCallback((event: WebViewMessageEvent) => {
     sandboxBridge.handleSandboxMessage(event.nativeEvent.data);
   }, []);
 
-  if (hasNativeSandbox) {
+  if (useNative) {
     return null;
   }
 

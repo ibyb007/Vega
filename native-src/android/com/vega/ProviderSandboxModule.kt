@@ -246,8 +246,10 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
         contextWrapper = wrapper
 
         val wv = WebView(wrapper).apply {
-            visibility = View.INVISIBLE
+            visibility = View.VISIBLE
             alpha = 0f
+            isClickable = false
+            isLongClickable = false
             isFocusable = false
             isFocusableInTouchMode = false
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -284,7 +286,8 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val url = request?.url?.toString().orEmpty()
                     val allowed = url == SANDBOX_ORIGIN ||
-                        url.startsWith("blob:https://provider-sandbox.invalid") ||
+                        url.startsWith("blob:") ||
+                        url.startsWith("data:") ||
                         url == "about:blank"
                     return if (allowed) {
                         null
@@ -319,10 +322,12 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
     private fun attachToHostActivity(wv: WebView) {
         val activity = reactContext.currentActivity ?: return
         contextWrapper?.baseContext = activity
-        val decor = activity.window?.decorView as? ViewGroup ?: return
-        if (wv.parent === decor) return
+        val hostContainer = activity.findViewById<ViewGroup>(android.R.id.content)
+            ?: (activity.window?.decorView as? ViewGroup)
+            ?: return
+        if (wv.parent === hostContainer) return
         (wv.parent as? ViewGroup)?.removeView(wv)
-        decor.addView(wv, FrameLayout.LayoutParams(0, 0))
+        hostContainer.addView(wv, 0, FrameLayout.LayoutParams(1, 1))
     }
 
     private fun detachFromWindow(wv: WebView?) {
@@ -336,7 +341,7 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
         startFailed = false
         startReadyTimer()
         val html = buildHtml(runtimeSource)
-        wv.loadDataWithBaseURL(SANDBOX_ORIGIN, html, "text/html", "utf-8", null)
+        wv.loadDataWithBaseURL(SANDBOX_ORIGIN, html, "text/html", "utf-8", SANDBOX_ORIGIN)
     }
 
     private fun reloadSandbox() {
@@ -353,7 +358,7 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
 
     private fun startReadyTimer() {
         mainHandler.removeCallbacks(readyTimeoutRunnable)
-        mainHandler.postDelayed(readyTimeoutRunnable, 20_000L)
+        mainHandler.postDelayed(readyTimeoutRunnable, 6_000L)
     }
 
     private fun postFrameToSandbox(jsonString: String) {
@@ -442,9 +447,9 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
                         if (pending.containsKey(token)) {
                             sendRpcResult(token, id, res, null)
                         }
-                    } catch (e: Exception) {
+                    } catch (t: Throwable) {
                         if (pending.containsKey(token)) {
-                            sendRpcResult(token, id, null, e.message ?: "Fetch failed")
+                            sendRpcResult(token, id, null, t.message ?: "Fetch failed")
                         }
                     }
                 }
@@ -457,9 +462,9 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
                         if (pending.containsKey(token)) {
                             sendRpcResult(token, id, map, null)
                         }
-                    } catch (e: Exception) {
+                    } catch (t: Throwable) {
                         if (pending.containsKey(token)) {
-                            sendRpcResult(token, id, null, e.message ?: "Cookie read failed")
+                            sendRpcResult(token, id, null, t.message ?: "Cookie read failed")
                         }
                     }
                 }
@@ -472,9 +477,9 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
                         if (pending.containsKey(token)) {
                             sendRpcResult(token, id, out, null)
                         }
-                    } catch (e: Exception) {
+                    } catch (t: Throwable) {
                         if (pending.containsKey(token)) {
-                            sendRpcResult(token, id, null, e.message ?: "Crypto failed")
+                            sendRpcResult(token, id, null, t.message ?: "Crypto failed")
                         }
                     }
                 }

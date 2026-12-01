@@ -121,7 +121,7 @@ class ProviderDomainRateLimiter(
 
     private fun bucketKey(url: HttpUrl): String {
         val normalized = url.host.lowercase(Locale.US)
-        return url.topPrivateDomain() ?: normalized
+        return runCatching { url.topPrivateDomain() }.getOrNull() ?: normalized
     }
 
     private fun refill(state: HostState, now: Long) {
