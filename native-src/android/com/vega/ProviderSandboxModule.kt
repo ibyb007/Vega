@@ -178,7 +178,7 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
                 @Suppress("DEPRECATION")
                 allowUniversalAccessFromFileURLs = false
                 javaScriptCanOpenWindowsAutomatically = false
-                mediaPlaybackRequiresUserAction = true
+                mediaPlaybackRequiresUserGesture = true
                 setSupportMultipleWindows(false)
                 cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
             }
