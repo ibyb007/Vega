@@ -255,11 +255,36 @@ private class VegaVectorIconDrawable(
                 canvas.drawPath(bolt, fillPaint)
             }
             VegaIconKind.SUBTITLES -> {
-                canvas.drawRoundRect(RectF(3f * s, 5.5f * s, 21f * s, 18.5f * s), 2.5f * s, 2.5f * s, strokePaint)
-                canvas.drawLine(7f * s, 11f * s, 13f * s, 11f * s, strokePaint)
-                canvas.drawLine(15.5f * s, 11f * s, 17.5f * s, 11f * s, strokePaint)
-                canvas.drawLine(7f * s, 14.5f * s, 11f * s, 14.5f * s, strokePaint)
-                canvas.drawLine(13.5f * s, 14.5f * s, 17.5f * s, 14.5f * s, strokePaint)
+                // Rounded pill-box CC silhouette matching NuvioTV ic_player_subtitles.svg
+                val box = Path().apply {
+                    moveTo(1f * s, 12f * s)
+                    cubicTo(1f * s, 5f * s, 2.5f * s, 4f * s, 12f * s, 4f * s)
+                    cubicTo(21.5f * s, 4f * s, 23f * s, 5f * s, 23f * s, 12f * s)
+                    cubicTo(23f * s, 19f * s, 21.5f * s, 20f * s, 12f * s, 20f * s)
+                    cubicTo(2.5f * s, 20f * s, 1f * s, 19f * s, 1f * s, 12f * s)
+                    close()
+                }
+                canvas.drawPath(box, strokePaint)
+
+                val leftC = Path().apply {
+                    moveTo(10f * s, 10f * s)
+                    cubicTo(10f * s, 8.75f * s, 9f * s, 8f * s, 7.75f * s, 8f * s)
+                    cubicTo(6.5f * s, 8f * s, 5.5f * s, 8.75f * s, 5.5f * s, 10f * s)
+                    lineTo(5.5f * s, 14f * s)
+                    cubicTo(5.5f * s, 15.25f * s, 6.5f * s, 16f * s, 7.75f * s, 16f * s)
+                    cubicTo(9f * s, 16f * s, 10f * s, 15.25f * s, 10f * s, 14f * s)
+                }
+                canvas.drawPath(leftC, strokePaint)
+
+                val rightC = Path().apply {
+                    moveTo(18f * s, 10f * s)
+                    cubicTo(18f * s, 8.75f * s, 17f * s, 8f * s, 15.75f * s, 8f * s)
+                    cubicTo(14.5f * s, 8f * s, 13.5f * s, 8.75f * s, 13.5f * s, 10f * s)
+                    lineTo(13.5f * s, 14f * s)
+                    cubicTo(13.5f * s, 15.25f * s, 14.5f * s, 16f * s, 15.75f * s, 16f * s)
+                    cubicTo(17f * s, 16f * s, 18f * s, 15.25f * s, 18f * s, 14f * s)
+                }
+                canvas.drawPath(rightC, strokePaint)
             }
             VegaIconKind.SERVER -> {
                 canvas.drawRoundRect(RectF(4f * s, 4.5f * s, 20f * s, 10.5f * s), 2f * s, 2f * s, strokePaint)
@@ -453,6 +478,94 @@ private class VegaSeekTrackView(
     }
 }
 
+private class VegaSubtitleDelaySliderView(
+    context: Context,
+    private val density: Float,
+) : View(context) {
+
+    var minDelayMs: Int = -180_000
+    var maxDelayMs: Int = 180_000
+    var delayMs: Int = 0
+        set(value) {
+            val clamped = value.coerceIn(minDelayMs, maxDelayMs)
+            if (field != clamped) {
+                field = clamped
+                invalidate()
+            }
+        }
+
+    var onTouchDelayMs: ((Int) -> Unit)? = null
+
+    private val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(42, 255, 255, 255)
+        style = Paint.Style.FILL
+    }
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val trackRect = RectF()
+    private val tickRect = RectF()
+    private val thumbRect = RectF()
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = false
+        setOnFocusChangeListener { _, _ -> invalidate() }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                val thumbW = 22f * density
+                val left = thumbW * 0.5f
+                val usableW = (width - thumbW).coerceAtLeast(1f)
+                val ratio = ((event.x - left) / usableW).coerceIn(0f, 1f)
+                val rawMs = minDelayMs + ratio * (maxDelayMs - minDelayMs)
+                val snappedMs = ((rawMs / 100f).roundToInt() * 100).coerceIn(minDelayMs, maxDelayMs)
+                onTouchDelayMs?.invoke(snappedMs)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val focused = isFocused
+        val accentColor = if (focused) Color.parseColor("#4AA3FF") else Color.WHITE
+        val cy = h * 0.5f
+        val thumbW = 22f * density
+        val thumbH = 8f * density
+        val trackH = 4f * density
+
+        trackRect.set(0f, cy - trackH * 0.5f, w, cy + trackH * 0.5f)
+        canvas.drawRoundRect(trackRect, trackH * 0.5f, trackH * 0.5f, trackBgPaint)
+
+        tickPaint.color = Color.argb(if (focused) 140 else 64, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+        val tickW = max(1f, density)
+        for (i in 0..4) {
+            val tickH = (if (i == 2) 13f else 9f) * density
+            val tx = (w * i / 4f).coerceIn(tickW * 0.5f, w - tickW * 0.5f)
+            tickRect.set(tx - tickW * 0.5f, cy - tickH * 0.5f, tx + tickW * 0.5f, cy + tickH * 0.5f)
+            canvas.drawRect(tickRect, tickPaint)
+        }
+
+        val span = (maxDelayMs - minDelayMs).coerceAtLeast(1)
+        val fraction = ((delayMs - minDelayMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+        val thumbLeft = (w - thumbW) * fraction
+        thumbPaint.color = Color.argb(242, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+        thumbRect.set(thumbLeft, cy - thumbH * 0.5f, thumbLeft + thumbW, cy + thumbH * 0.5f)
+        canvas.drawRoundRect(thumbRect, thumbH * 0.5f, thumbH * 0.5f, thumbPaint)
+    }
+}
+
 private class MaxHeightScrollView(context: Context) : ScrollView(context) {
     var maxHeightPx: Int = 0
 
@@ -483,6 +596,7 @@ class VegaPlayerOverlayView(
             if (field != value) {
                 field = value
                 if (!value) {
+                    hideSubtitleDelayOverlay(requestRootFocus = false, notify = false)
                     hideControlsInternal(requestRootFocus = false, notify = true)
                     hideSeekOverlay()
                 }
@@ -495,6 +609,7 @@ class VegaPlayerOverlayView(
             if (field != value) {
                 field = value
                 if (value) {
+                    hideSubtitleDelayOverlay(requestRootFocus = false, notify = false)
                     hideControlsInternal(requestRootFocus = false, notify = true)
                     hideSeekOverlay()
                 } else if (nativeControlsEnabled) {
@@ -520,8 +635,8 @@ class VegaPlayerOverlayView(
     private var audioTracks: List<VegaTrackItem> = emptyList()
     private var textTracks: List<VegaTrackItem> = emptyList()
     private var subtitleOffsetMs: Int = 0
-    private var subtitleSyncStatusView: TextView? = null
-    private var subtitleSyncResetBtn: TextView? = null
+    private var subtitleDelayOverlayVisible: Boolean = false
+    private var subtitleDelayDialogValueView: TextView? = null
 
     private var isPaused: Boolean = false
     private var currentSec: Double = 0.0
@@ -548,6 +663,10 @@ class VegaPlayerOverlayView(
 
     // View references
     private val playerFocusAnchor: View
+    private val subtitleDelayCard: LinearLayout
+    private val subtitleDelayValueText: TextView
+    private val subtitleDelaySlider: VegaSubtitleDelaySliderView
+    private val subtitleDelayResetBtn: TextView
     private val seekOverlayCard: LinearLayout
     private val seekOverlayIcon: ImageView
     private val seekOverlayTimeText: TextView
@@ -573,7 +692,6 @@ class VegaPlayerOverlayView(
     private val audioBoostBtn: LinearLayout
     private val audioBoostText: TextView
     private val subtitlesBtn: LinearLayout
-    private val subtitlesBtnText: TextView
     private val subtitlesBtnIcon: ImageView
     private val serverBtn: LinearLayout
     private val qualityBtn: LinearLayout
@@ -598,6 +716,12 @@ class VegaPlayerOverlayView(
 
     private val seekOverlayHideRunnable = Runnable {
         hideSeekOverlay()
+    }
+
+    private val subtitleDelayHideRunnable = Runnable {
+        if (subtitleDelayOverlayVisible) {
+            hideSubtitleDelayOverlay(requestRootFocus = !overlaySuppressed && !controlsVisible, notify = true)
+        }
     }
 
     init {
@@ -660,6 +784,112 @@ class VegaPlayerOverlayView(
         seekOverlayCard.addView(seekTopRow)
         seekOverlayCard.addView(seekOverlayTrack)
         addView(seekOverlayCard)
+
+        // ---- NuvioTV-style Floating Top Subtitle Delay Overlay ----
+        subtitleDelayCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            clipChildren = false
+            clipToPadding = false
+            background = GradientDrawable().apply {
+                setColor(Color.argb(214, 15, 15, 18))
+                cornerRadius = dpF(22)
+                setStroke(dp(1), Color.argb(38, 255, 255, 255))
+            }
+            setPadding(dp(24), dp(18), dp(24), dp(16))
+            elevation = dpF(10)
+            layoutParams = LayoutParams(dp(520), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(28)
+            }
+        }
+        val delayHeaderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        val delayTitleTv = TextView(context).apply {
+            text = "Subtitle Delay"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        subtitleDelayValueText = TextView(context).apply {
+            text = formatSubtitleDelaySeconds(0)
+            setTextColor(Color.argb(242, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            typeface = Typeface.create("monospace", Typeface.BOLD)
+        }
+        delayHeaderRow.addView(delayTitleTv)
+        delayHeaderRow.addView(subtitleDelayValueText)
+
+        subtitleDelaySlider = VegaSubtitleDelaySliderView(context, density).apply {
+            id = View.generateViewId()
+            minDelayMs = SUBTITLE_DELAY_MIN_MS
+            maxDelayMs = SUBTITLE_DELAY_MAX_MS
+            onTouchDelayMs = { targetMs ->
+                setSubtitleDelayMs(targetMs)
+                resetSubtitleDelayHideTimer()
+            }
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(32)).apply {
+                topMargin = dp(14)
+                bottomMargin = dp(14)
+            }
+        }
+        subtitleDelaySlider.setOnFocusChangeListener { _, hasFocus ->
+            subtitleDelaySlider.invalidate()
+            if (hasFocus) resetSubtitleDelayHideTimer()
+        }
+
+        subtitleDelayResetBtn = TextView(context).apply {
+            id = View.generateViewId()
+            text = "Reset"
+            gravity = Gravity.CENTER
+            isFocusable = true
+            isClickable = true
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = buildDelayResetBtnBg(focused = false)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        subtitleDelayResetBtn.setOnFocusChangeListener { v, hasFocus ->
+            v.background = buildDelayResetBtnBg(focused = hasFocus)
+            val s = if (hasFocus) 1.02f else 1.0f
+            v.animate().scaleX(s).scaleY(s).setDuration(70L).start()
+            if (hasFocus) resetSubtitleDelayHideTimer()
+        }
+        subtitleDelayResetBtn.setOnClickListener {
+            resetSubtitleDelay()
+            subtitleDelaySlider.requestFocus()
+            resetSubtitleDelayHideTimer()
+        }
+
+        val delayHintTv = TextView(context).apply {
+            text = "← / → Adjust 0.1s  ·  Back to close"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        subtitleDelaySlider.nextFocusDownId = subtitleDelayResetBtn.id
+        subtitleDelaySlider.nextFocusUpId = subtitleDelaySlider.id
+        subtitleDelaySlider.nextFocusLeftId = subtitleDelaySlider.id
+        subtitleDelaySlider.nextFocusRightId = subtitleDelaySlider.id
+        subtitleDelayResetBtn.nextFocusUpId = subtitleDelaySlider.id
+        subtitleDelayResetBtn.nextFocusDownId = subtitleDelayResetBtn.id
+        subtitleDelayResetBtn.nextFocusLeftId = subtitleDelayResetBtn.id
+        subtitleDelayResetBtn.nextFocusRightId = subtitleDelayResetBtn.id
+
+        subtitleDelayCard.addView(delayHeaderRow)
+        subtitleDelayCard.addView(subtitleDelaySlider)
+        subtitleDelayCard.addView(subtitleDelayResetBtn)
+        subtitleDelayCard.addView(delayHintTv)
+        addView(subtitleDelayCard)
 
         // ---- Bottom Controls Bar ----
         controlsContainer = LinearLayout(context).apply {
@@ -792,12 +1022,15 @@ class VegaPlayerOverlayView(
         audioBoostBtn = boostRefs.container
         audioBoostText = boostRefs.textView
 
-        val subRefs = createDynamicPillButton(VegaIconKind.SUBTITLES, "Subtitles") {
-            openDialog(ActiveDialog.SUBTITLES, subtitlesBtn)
-        }
-        subtitlesBtn = subRefs.container
-        subtitlesBtnIcon = subRefs.iconView
-        subtitlesBtnText = subRefs.textView
+        subtitlesBtnIcon = ImageView(context)
+        subtitlesBtn = createControlButton(
+            iconKind = VegaIconKind.SUBTITLES,
+            iconView = subtitlesBtnIcon,
+            label = null,
+            labelView = null,
+            isCircularOrIconOnly = true,
+            onClick = { openDialog(ActiveDialog.SUBTITLES, subtitlesBtn) },
+        )
 
         serverBtn = createControlButton(
             iconKind = VegaIconKind.SERVER,
@@ -1016,16 +1249,17 @@ class VegaPlayerOverlayView(
     }
 
     fun setSubtitleOffsetMs(offsetMs: Int) {
-        val clamped = offsetMs.coerceIn(-300_000, 300_000)
+        val clamped = offsetMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
         if (this.subtitleOffsetMs == clamped) return
         this.subtitleOffsetMs = clamped
-        refreshSubtitleSyncControls()
+        refreshSubtitleDelayViews()
         updateButtonsAppearance()
     }
 
     fun showControls() {
         if (!nativeControlsEnabled || overlaySuppressed) return
         hideSeekOverlay()
+        hideSubtitleDelayOverlay(requestRootFocus = false, notify = false)
         if (!controlsVisible) {
             controlsVisible = true
             controlsContainer.visibility = View.VISIBLE
@@ -1045,12 +1279,13 @@ class VegaPlayerOverlayView(
         if (activeDialog != ActiveDialog.NONE) {
             closeDialog()
         }
+        hideSubtitleDelayOverlay(requestRootFocus = false, notify = false)
         hideControlsInternal(requestRootFocus = !overlaySuppressed, notify = true)
     }
 
     fun requestPlayerFocusIfUnfocused() {
         if (!nativeControlsEnabled || overlaySuppressed) return
-        if (activeDialog == ActiveDialog.NONE && !controlsVisible && !hasFocus()) {
+        if (activeDialog == ActiveDialog.NONE && !subtitleDelayOverlayVisible && !controlsVisible && !hasFocus()) {
             playerFocusAnchor.requestFocus()
         }
     }
@@ -1066,6 +1301,7 @@ class VegaPlayerOverlayView(
         super.onDetachedFromWindow()
         handler.removeCallbacks(inactivityHideRunnable)
         handler.removeCallbacks(seekOverlayHideRunnable)
+        handler.removeCallbacks(subtitleDelayHideRunnable)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -1082,6 +1318,13 @@ class VegaPlayerOverlayView(
             dialogBox.minimumWidth = targetWidth
             dialogScroll.maxHeightPx = targetMaxScrollHeight
             dialogScroll.requestLayout()
+
+            val delayTargetWidth = min(dp(640), (w * 0.60f).roundToInt()).coerceAtLeast(dp(360))
+            val delayLp = subtitleDelayCard.layoutParams as? LayoutParams
+            if (delayLp != null && delayLp.width != delayTargetWidth) {
+                delayLp.width = delayTargetWidth
+                subtitleDelayCard.layoutParams = delayLp
+            }
         }
     }
 
@@ -1110,6 +1353,11 @@ class VegaPlayerOverlayView(
                     }
                     activeDialog != ActiveDialog.NONE -> {
                         closeDialog()
+                        consumedBackDown = true
+                        return true
+                    }
+                    subtitleDelayOverlayVisible -> {
+                        hideSubtitleDelayOverlay(requestRootFocus = true, notify = true)
                         consumedBackDown = true
                         return true
                     }
@@ -1170,6 +1418,52 @@ class VegaPlayerOverlayView(
             }
         }
 
+        // NuvioTV-style Subtitle Delay overlay owns Left/Right/Up/Down/Reset while visible.
+        if (subtitleDelayOverlayVisible) {
+            resetSubtitleDelayHideTimer()
+            if (subtitleDelayResetBtn.isFocused) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        subtitleDelaySlider.requestFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        resetSubtitleDelay()
+                        subtitleDelaySlider.requestFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_DOWN -> return true
+                }
+            } else {
+                if (!subtitleDelaySlider.isFocused) {
+                    subtitleDelaySlider.requestFocus()
+                }
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        adjustSubtitleDelay(-SUBTITLE_DELAY_STEP_MS)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        adjustSubtitleDelay(SUBTITLE_DELAY_STEP_MS)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        subtitleDelayResetBtn.requestFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> return true
+                }
+            }
+            return true
+        }
+
         // Modal dialog owns D-pad navigation exclusively while open.
         if (activeDialog != ActiveDialog.NONE) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -1178,7 +1472,7 @@ class VegaPlayerOverlayView(
             return super.dispatchKeyEvent(event)
         }
 
-        // Controls hidden -> D-pad triggers either seek-only overlay (L/R) or full bar (Up/Down/Center).
+        // Controls hidden -> OK toggles play/pause immediately; L/R seeks; Up/Down shows controls bar.
         if (!controlsVisible) {
             return when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
@@ -1189,11 +1483,14 @@ class VegaPlayerOverlayView(
                     stepSeek(direction = 1, showSeekPopup = true)
                     true
                 }
-                KeyEvent.KEYCODE_DPAD_UP,
-                KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    togglePlayPause()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
                     showControls()
                     true
                 }
@@ -1339,7 +1636,10 @@ class VegaPlayerOverlayView(
     }
 
     private fun notifyVisibilityChanged() {
-        listener.onVisibilityChanged(controlsVisible, activeDialog != ActiveDialog.NONE)
+        listener.onVisibilityChanged(
+            controlsVisible,
+            activeDialog != ActiveDialog.NONE || subtitleDelayOverlayVisible,
+        )
     }
 
     private fun cycleAspectRatio() {
@@ -1494,15 +1794,9 @@ class VegaPlayerOverlayView(
         audioBoostText.setTextColor(if (boostActive) Color.parseColor("#C4B5FD") else Color.WHITE)
         setPillActiveState(audioBoostBtn, boostActive)
 
-        // Subtitles active highlight & sync badge
+        // Subtitles icon-only active highlight (selected track or active delay)
         val subActive = textTracks.any { it.selected } || !addonSubtitlesState.selectedTitle.isNullOrBlank()
-        subtitlesBtnText.text = if (subtitleOffsetMs != 0) {
-            "Sub ${formatOffsetShort(subtitleOffsetMs)}"
-        } else {
-            "Subtitles"
-        }
         val subTintActive = subActive || subtitleOffsetMs != 0
-        subtitlesBtnText.setTextColor(if (subTintActive) Color.parseColor("#C4B5FD") else Color.WHITE)
         (subtitlesBtnIcon.drawable as? VegaVectorIconDrawable)?.setIconColor(
             if (subTintActive) Color.parseColor("#C4B5FD") else Color.WHITE,
         )
@@ -1577,8 +1871,7 @@ class VegaPlayerOverlayView(
         if (activeDialog == ActiveDialog.NONE) return
         activeDialog = ActiveDialog.NONE
         dialogAddonId = null
-        subtitleSyncStatusView = null
-        subtitleSyncResetBtn = null
+        subtitleDelayDialogValueView = null
         dialogBackdrop.visibility = View.GONE
         dialogList.removeAllViews()
         notifyVisibilityChanged()
@@ -1586,15 +1879,14 @@ class VegaPlayerOverlayView(
             resetInactivityTimer()
             val target = lastDialogTriggerView?.takeIf { it.visibility == View.VISIBLE } ?: playPauseBtn
             post { target.requestFocus() }
-        } else if (!overlaySuppressed) {
+        } else if (!overlaySuppressed && !subtitleDelayOverlayVisible) {
             post { playerFocusAnchor.requestFocus() }
         }
         listener.onRequestPlayerRelayout()
     }
 
     private fun renderActiveDialog() {
-        subtitleSyncStatusView = null
-        subtitleSyncResetBtn = null
+        subtitleDelayDialogValueView = null
         dialogList.removeAllViews()
         var initialFocusView: View? = null
 
@@ -1646,9 +1938,9 @@ class VegaPlayerOverlayView(
                     }
                 } else {
                     dialogTitleText.text = "Subtitles"
-                    dialogSubtitleText.text = "Select a subtitle track or adjust sync"
+                    dialogSubtitleText.text = "Select a subtitle track or adjust delay"
 
-                    addSubtitleSyncSection()
+                    addSubtitleDelayRow()
                     addDialogSectionLabel("Tracks")
 
                     val anySelected = textTracks.any { it.selected }
@@ -1879,140 +2171,135 @@ class VegaPlayerOverlayView(
         }
     }
 
-    private fun addSubtitleSyncSection() {
-        val syncBox = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-            background = GradientDrawable().apply {
-                setColor(Color.argb(24, 255, 255, 255))
-                cornerRadius = dpF(12)
-                setStroke(dp(1), Color.argb(28, 255, 255, 255))
-            }
-            setPadding(dp(14), dp(11), dp(14), dp(12))
+    private fun addSubtitleDelayRow() {
+        val row = LinearLayout(context).apply {
+            id = View.generateViewId()
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true
+            isClickable = true
+            background = buildDialogRowBg(focused = false, selected = subtitleOffsetMs != 0)
+            setPadding(dp(15), dp(12), dp(15), dp(12))
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
             }
         }
 
-        val headerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(9)
-            }
-        }
-
-        val titleTv = TextView(context).apply {
-            text = "SUBTITLE SYNC"
-            setTextColor(Color.parseColor("#B4B9C4"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        val labelTv = TextView(context).apply {
+            text = "Subtitle Delay"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
-
-        val statusTv = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.DEFAULT_BOLD
+        val badgeTv = TextView(context).apply {
+            text = formatSubtitleDelayBadge(subtitleOffsetMs)
+            setTextColor(
+                if (subtitleOffsetMs != 0) Color.parseColor("#C4B5FD") else Color.parseColor("#B4B9C4"),
+            )
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("monospace", Typeface.BOLD)
         }
-        subtitleSyncStatusView = statusTv
+        subtitleDelayDialogValueView = badgeTv
 
-        headerRow.addView(titleTv)
-        headerRow.addView(statusTv)
-        syncBox.addView(headerRow)
-
-        val buttonsRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-            clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        row.addView(labelTv)
+        row.addView(badgeTv)
+        row.setOnFocusChangeListener { v, hasFocus ->
+            v.background = buildDialogRowBg(focused = hasFocus, selected = subtitleOffsetMs != 0)
+            val s = if (hasFocus) 1.02f else 1.0f
+            v.animate().scaleX(s).scaleY(s).setDuration(70L).start()
         }
-
-        val steps = listOf(
-            Pair("-1s", -1000),
-            Pair("-0.2s", -200),
-            Pair("Reset", 0),
-            Pair("+0.2s", 200),
-            Pair("+1s", 1000),
-        )
-
-        steps.forEachIndexed { idx, (label, deltaMs) ->
-            val isReset = deltaMs == 0
-            val btn = TextView(context).apply {
-                id = View.generateViewId()
-                text = label
-                gravity = Gravity.CENTER
-                isFocusable = true
-                isClickable = true
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                typeface = Typeface.DEFAULT_BOLD
-                background = buildDialogRowBg(
-                    focused = false,
-                    selected = isReset && subtitleOffsetMs != 0,
-                )
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
-                    if (idx < steps.lastIndex) rightMargin = dp(6)
-                }
-            }
-            if (isReset) {
-                subtitleSyncResetBtn = btn
-            }
-            btn.setOnFocusChangeListener { v, hasFocus ->
-                val sel = isReset && subtitleOffsetMs != 0
-                v.background = buildDialogRowBg(focused = hasFocus, selected = sel)
-                val s = if (hasFocus) 1.04f else 1.0f
-                v.animate().scaleX(s).scaleY(s).setDuration(70L).start()
-            }
-            btn.setOnClickListener {
-                adjustSubtitleOffset(deltaMs)
-            }
-            buttonsRow.addView(btn)
+        row.setOnClickListener {
+            showSubtitleDelayOverlay()
         }
-
-        syncBox.addView(buttonsRow)
-        dialogList.addView(syncBox)
-        refreshSubtitleSyncControls()
+        dialogList.addView(row)
     }
 
-    private fun adjustSubtitleOffset(deltaMs: Int) {
-        val next = if (deltaMs == 0) 0 else (subtitleOffsetMs + deltaMs).coerceIn(-300_000, 300_000)
+    private fun showSubtitleDelayOverlay() {
+        if (!nativeControlsEnabled || overlaySuppressed) return
+        handler.removeCallbacks(inactivityHideRunnable)
+        subtitleDelayOverlayVisible = true
+        if (activeDialog != ActiveDialog.NONE) {
+            closeDialog()
+        }
+        if (controlsVisible) {
+            hideControlsInternal(requestRootFocus = false, notify = false)
+        }
+        hideSeekOverlay()
+        refreshSubtitleDelayViews()
+        subtitleDelayCard.visibility = View.VISIBLE
+        resetSubtitleDelayHideTimer()
+        notifyVisibilityChanged()
+        listener.onRequestPlayerRelayout()
+        post { subtitleDelaySlider.requestFocus() }
+    }
+
+    private fun hideSubtitleDelayOverlay(requestRootFocus: Boolean, notify: Boolean) {
+        handler.removeCallbacks(subtitleDelayHideRunnable)
+        val wasVisible = subtitleDelayOverlayVisible
+        subtitleDelayOverlayVisible = false
+        subtitleDelayCard.visibility = View.GONE
+        if (requestRootFocus && nativeControlsEnabled && !overlaySuppressed) {
+            post { playerFocusAnchor.requestFocus() }
+        }
+        if (notify && wasVisible) {
+            notifyVisibilityChanged()
+            listener.onRequestPlayerRelayout()
+        }
+    }
+
+    private fun resetSubtitleDelayHideTimer() {
+        handler.removeCallbacks(subtitleDelayHideRunnable)
+        if (subtitleDelayOverlayVisible) {
+            handler.postDelayed(subtitleDelayHideRunnable, SUBTITLE_DELAY_OVERLAY_TIMEOUT_MS)
+        }
+    }
+
+    private fun adjustSubtitleDelay(deltaMs: Int) {
+        setSubtitleDelayMs(subtitleOffsetMs + deltaMs)
+    }
+
+    private fun resetSubtitleDelay() {
+        setSubtitleDelayMs(0)
+    }
+
+    private fun setSubtitleDelayMs(targetMs: Int) {
+        val next = targetMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
         subtitleOffsetMs = next
-        refreshSubtitleSyncControls()
+        refreshSubtitleDelayViews()
         updateButtonsAppearance()
         listener.onSubtitleOffsetChanged(next)
     }
 
-    private fun refreshSubtitleSyncControls() {
-        val statusTv = subtitleSyncStatusView
-        if (statusTv != null) {
-            statusTv.text = formatOffsetStatus(subtitleOffsetMs)
-            statusTv.setTextColor(
-                if (subtitleOffsetMs != 0) Color.parseColor("#C4B5FD") else Color.parseColor("#9CA3AF"),
-            )
-        }
-        val resetBtn = subtitleSyncResetBtn
-        if (resetBtn != null) {
-            resetBtn.alpha = if (subtitleOffsetMs != 0) 1.0f else 0.55f
-            resetBtn.background = buildDialogRowBg(
-                focused = resetBtn.isFocused,
-                selected = subtitleOffsetMs != 0,
+    private fun refreshSubtitleDelayViews() {
+        subtitleDelayValueText.text = formatSubtitleDelaySeconds(subtitleOffsetMs)
+        subtitleDelaySlider.delayMs = subtitleOffsetMs
+        subtitleDelayDialogValueView?.let { badge ->
+            badge.text = formatSubtitleDelayBadge(subtitleOffsetMs)
+            badge.setTextColor(
+                if (subtitleOffsetMs != 0) Color.parseColor("#C4B5FD") else Color.parseColor("#B4B9C4"),
             )
         }
     }
 
-    private fun formatOffsetShort(offsetMs: Int): String {
-        val sec = offsetMs / 1000.0
-        return String.format(Locale.US, "%+.1fs", sec)
+    private fun buildDelayResetBtnBg(focused: Boolean): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(if (focused) Color.argb(56, 255, 255, 255) else Color.argb(28, 255, 255, 255))
+            cornerRadius = dpF(10)
+            if (focused) {
+                setStroke(dp(2), Color.WHITE)
+            }
+        }
     }
 
-    private fun formatOffsetStatus(offsetMs: Int): String {
-        if (offsetMs == 0) return "0.0s · Synced"
-        val sec = offsetMs / 1000.0
-        val dir = if (offsetMs > 0) "Delayed" else "Earlier"
-        return String.format(Locale.US, "%+.1fs · %s", sec, dir)
+    private fun formatSubtitleDelayBadge(delayMs: Int): String = when {
+        delayMs > 0 -> "+${delayMs}ms"
+        delayMs < 0 -> "${delayMs}ms"
+        else -> "0ms"
+    }
+
+    private fun formatSubtitleDelaySeconds(delayMs: Int): String {
+        return String.format(Locale.US, "%+.3fs", delayMs / 1000f)
     }
 
     private fun addDialogSectionLabel(text: String) {
@@ -2320,6 +2607,11 @@ class VegaPlayerOverlayView(
     private fun dpF(value: Int): Float = value * density
 
     companion object {
+        private const val SUBTITLE_DELAY_MIN_MS = -180_000
+        private const val SUBTITLE_DELAY_MAX_MS = 180_000
+        private const val SUBTITLE_DELAY_STEP_MS = 100
+        private const val SUBTITLE_DELAY_OVERLAY_TIMEOUT_MS = 20_000L
+
         private val KNOWN_LANGUAGES = mapOf(
             "en" to "English", "eng" to "English",
             "hi" to "Hindi", "hin" to "Hindi",

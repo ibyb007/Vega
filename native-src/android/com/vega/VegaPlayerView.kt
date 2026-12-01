@@ -616,7 +616,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
     }
 
     private fun setSubtitleOffsetMsInternal(offsetMs: Int, updateOverlay: Boolean) {
-        val clamped = offsetMs.coerceIn(-300_000, 300_000)
+        val clamped = offsetMs.coerceIn(-180_000, 180_000)
         subtitleOffsetMs = clamped
         if (updateOverlay) {
             overlayView.setSubtitleOffsetMs(clamped)
