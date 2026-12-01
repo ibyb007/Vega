@@ -1,18 +1,25 @@
 package com.vega
 
 import android.annotation.SuppressLint
+import android.content.MutableContextWrapper
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -43,7 +50,7 @@ import java.util.concurrent.ConcurrentHashMap
  * `getBaseUrl`, `openWebView`) cleanly relay to JS `handleProviderRpc`.
  */
 class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
-    ReactContextBaseJavaModule(reactContext) {
+    ReactContextBaseJavaModule(reactContext), LifecycleEventListener {
 
     private data class PendingInvoke(
         val providerValue: String,
@@ -54,11 +61,15 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private var contextWrapper: MutableContextWrapper? = null
     private var webView: WebView? = null
     private var runtimeSource: String = ""
 
     @Volatile
     private var isReady: Boolean = false
+
+    @Volatile
+    private var startFailed: Boolean = false
 
     private val queueLock = Any()
     private val queuedFrames = mutableListOf<String>()
@@ -67,25 +78,53 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
 
     private val readyTimeoutRunnable = Runnable {
         if (isReady) return@Runnable
+        startFailed = true
         synchronized(queueLock) { queuedFrames.clear() }
         failAllPending("Provider sandbox failed to start")
     }
 
+    init {
+        reactContext.addLifecycleEventListener(this)
+    }
+
     override fun getName(): String = "ProviderSandboxModule"
 
+    override fun onHostResume() {
+        mainHandler.post {
+            val wv = webView
+            if (wv != null) {
+                attachToHostActivity(wv)
+                if (startFailed && runtimeSource.isNotBlank()) {
+                    loadRuntimeHtml(wv)
+                }
+            } else if (runtimeSource.isNotBlank()) {
+                ensureWebViewCreated()
+            }
+        }
+    }
+
+    override fun onHostPause() = Unit
+
+    override fun onHostDestroy() {
+        mainHandler.post { detachFromWindow(webView) }
+    }
+
     override fun invalidate() {
+        reactContext.removeLifecycleEventListener(this)
         mainHandler.removeCallbacks(readyTimeoutRunnable)
         activeHttpCalls.values.forEach { it.cancel() }
         activeHttpCalls.clear()
         failAllPending("Provider sandbox was torn down")
         scope.cancel()
         mainHandler.post {
+            detachFromWindow(webView)
             try {
                 webView?.stopLoading()
                 webView?.destroy()
             } catch (_: Throwable) {
             }
             webView = null
+            contextWrapper = null
         }
         super.invalidate()
     }
@@ -100,7 +139,17 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
     fun initialize(runtimeJs: String) {
         if (runtimeJs.isBlank()) return
         runtimeSource = runtimeJs
-        mainHandler.post { ensureWebViewCreated() }
+        mainHandler.post {
+            val existing = webView
+            if (existing == null) {
+                ensureWebViewCreated()
+            } else {
+                attachToHostActivity(existing)
+                if (startFailed) {
+                    loadRuntimeHtml(existing)
+                }
+            }
+        }
     }
 
     @ReactMethod
@@ -122,16 +171,24 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
         pending[token] = PendingInvoke(providerValue, promise, watchdog)
         mainHandler.postDelayed(watchdog, invokeTimeout + 5_000L)
 
-        val frame = JSONObject().apply {
-            put("type", "invoke")
-            put("token", token)
-            put("moduleCode", moduleCode)
-            if (!exportName.isNullOrEmpty()) put("exportName", exportName)
-            put("args", if (!argsJson.isNullOrBlank()) JSONObject(argsJson) else JSONObject())
-            put("state", if (!stateJson.isNullOrBlank()) JSONObject(stateJson) else JSONObject())
-            put("timeoutMs", invokeTimeout)
+        try {
+            val frame = JSONObject().apply {
+                put("type", "invoke")
+                put("token", token)
+                put("moduleCode", moduleCode)
+                if (!exportName.isNullOrEmpty()) put("exportName", exportName)
+                put("args", parseJsonObjectOrEmpty(argsJson))
+                put("state", parseJsonObjectOrEmpty(stateJson))
+                put("timeoutMs", invokeTimeout)
+            }
+            if ((startFailed || webView == null) && runtimeSource.isNotBlank()) {
+                startFailed = false
+                reloadSandbox()
+            }
+            postFrameToSandbox(frame.toString())
+        } catch (t: Throwable) {
+            settlePending(token, error = t.message ?: "Failed to build provider frame", rawResultJson = null)
         }
-        postFrameToSandbox(frame.toString())
     }
 
     @ReactMethod
@@ -156,11 +213,27 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
             if (error != null) {
                 put("error", error)
             } else if (!resultJson.isNullOrEmpty() && resultJson != "undefined") {
-                put("result", org.json.JSONTokener(resultJson).nextValue())
+                put("result", parseJsonValue(resultJson))
             }
         }
         postFrameToSandbox(reply.toString())
     }
+
+    private fun parseJsonObjectOrEmpty(raw: String?): JSONObject {
+        if (raw.isNullOrBlank()) return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    private fun parseJsonValue(raw: String): Any? =
+        try {
+            org.json.JSONTokener(raw).nextValue()
+        } catch (_: Exception) {
+            raw
+        }
 
     // ---- Headless WebView Lifecycle & Hardening ----------------------------
 
@@ -168,7 +241,17 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
     private fun ensureWebViewCreated() {
         if (webView != null || runtimeSource.isBlank()) return
 
-        val wv = WebView(reactContext.applicationContext).apply {
+        val initialContext = reactContext.currentActivity ?: reactContext.applicationContext
+        val wrapper = MutableContextWrapper(initialContext)
+        contextWrapper = wrapper
+
+        val wv = WebView(wrapper).apply {
+            visibility = View.INVISIBLE
+            alpha = 0f
+            isFocusable = false
+            isFocusableInTouchMode = false
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = false
@@ -183,6 +266,15 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
                 cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
             }
             addJavascriptInterface(SandboxJsInterface(), "ReactNativeWebView")
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    val msg = consoleMessage ?: return false
+                    if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Log.e(TAG, "Sandbox console error (${msg.lineNumber()}): ${msg.message()}")
+                    }
+                    return true
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val url = request?.url?.toString().orEmpty()
@@ -203,12 +295,15 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
 
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                     Log.w(TAG, "Sandbox WebView render process gone; recreating")
+                    detachFromWindow(view)
                     try {
                         view?.destroy()
                     } catch (_: Throwable) {
                     }
                     webView = null
+                    contextWrapper = null
                     isReady = false
+                    startFailed = false
                     failAllPending("Provider sandbox render process restarted")
                     mainHandler.post { ensureWebViewCreated() }
                     return true
@@ -217,11 +312,28 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
         }
 
         webView = wv
+        attachToHostActivity(wv)
         loadRuntimeHtml(wv)
+    }
+
+    private fun attachToHostActivity(wv: WebView) {
+        val activity = reactContext.currentActivity ?: return
+        contextWrapper?.baseContext = activity
+        val decor = activity.window?.decorView as? ViewGroup ?: return
+        if (wv.parent === decor) return
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        decor.addView(wv, FrameLayout.LayoutParams(0, 0))
+    }
+
+    private fun detachFromWindow(wv: WebView?) {
+        val view = wv ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        contextWrapper?.baseContext = reactContext.applicationContext
     }
 
     private fun loadRuntimeHtml(wv: WebView) {
         isReady = false
+        startFailed = false
         startReadyTimer()
         val html = buildHtml(runtimeSource)
         wv.loadDataWithBaseURL(SANDBOX_ORIGIN, html, "text/html", "utf-8", null)
@@ -233,6 +345,7 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
             if (wv == null) {
                 ensureWebViewCreated()
             } else {
+                attachToHostActivity(wv)
                 loadRuntimeHtml(wv)
             }
         }
@@ -240,7 +353,7 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
 
     private fun startReadyTimer() {
         mainHandler.removeCallbacks(readyTimeoutRunnable)
-        mainHandler.postDelayed(readyTimeoutRunnable, 15_000L)
+        mainHandler.postDelayed(readyTimeoutRunnable, 20_000L)
     }
 
     private fun postFrameToSandbox(jsonString: String) {
@@ -272,7 +385,7 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
 
     // ---- Native Sandbox Message Handling -----------------------------------
 
-    private inner class SandboxJsInterface {
+    inner class SandboxJsInterface {
         @JavascriptInterface
         fun postMessage(raw: String?) {
             if (raw.isNullOrBlank()) return
@@ -284,6 +397,7 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
             when (msg.optString("type")) {
                 "ready" -> {
                     mainHandler.removeCallbacks(readyTimeoutRunnable)
+                    startFailed = false
                     isReady = true
                     flushQueue()
                 }
@@ -368,6 +482,10 @@ class ProviderSandboxModule(private val reactContext: ReactApplicationContext) :
 
             else -> {
                 // Delegate MMKV/UI RPCs (`kv*`, `getBaseUrl`, `openWebView`) to JS handler.
+                if (!reactContext.hasActiveReactInstance()) {
+                    sendRpcResult(token, id, null, "React bridge inactive")
+                    return
+                }
                 val payload = Arguments.createMap().apply {
                     putString("token", token)
                     putInt("id", id)

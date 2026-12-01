@@ -14,6 +14,16 @@ const RULES = `
 -keep class com.vega.** { *; }
 `;
 
+const WEBVIEW_BRIDGE_RULES = `
+# Preserve WebView @JavascriptInterface methods and annotations in release builds
+-keepattributes JavascriptInterface
+-keepattributes *Annotation*
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class com.vega.** { *; }
+`;
+
 module.exports = function withProguardRules(config) {
   return withDangerousMod(config, [
     'android',
@@ -29,12 +39,20 @@ module.exports = function withProguardRules(config) {
 
       if (fs.existsSync(proguardRulesFile)) {
         let content = fs.readFileSync(proguardRulesFile, 'utf8');
+        let updated = false;
         if (!content.includes('org.libtorrent4j')) {
           content += RULES;
           // Add the current package name to proguard rules
           if (packageName !== 'com.vega') {
             content += `-keep class ${packageName}.** { *; }\n`;
           }
+          updated = true;
+        }
+        if (!content.includes('@android.webkit.JavascriptInterface')) {
+          content += WEBVIEW_BRIDGE_RULES;
+          updated = true;
+        }
+        if (updated) {
           fs.writeFileSync(proguardRulesFile, content, 'utf8');
         }
       }

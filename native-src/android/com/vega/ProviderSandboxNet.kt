@@ -394,7 +394,8 @@ object ProviderHttpExecutor {
                         }
 
                         val nextUrl = try {
-                            val resolved = URI(hopUrl.toString()).resolve(location).toString()
+                            val resolved = hopUrl.resolve(location)?.toString()
+                                ?: URI(hopUrl.toString()).resolve(location).toString()
                             ProviderUrlGuard.validateProviderUrl(resolved)
                         } catch (_: Exception) {
                             throw IOException("Provider request redirected to a blocked host")
@@ -454,6 +455,7 @@ object ProviderHttpExecutor {
             if (key.contains('\r') || key.contains('\n') || value.contains('\r') || value.contains('\n')) {
                 throw IOException("Invalid header value")
             }
+            deleteHeader(merged, key)
             merged[key] = value
         }
         return merged

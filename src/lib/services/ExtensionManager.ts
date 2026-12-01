@@ -192,8 +192,10 @@ export class ExtensionManager {
           const url = `${sourceUrl}/dist/${providerValue}/${fileName}.js?t=${Date.now()}`;
           console.log(`Downloading: ${url}`);
 
-          const response = await axios.get(url, {
+          const response = await axios.get<string>(url, {
             timeout: 15000,
+            responseType: 'text',
+            transformResponse: [(data: string) => data],
             headers: {
               'Cache-Control': 'no-cache, no-store, must-revalidate',
               Pragma: 'no-cache',
@@ -202,7 +204,10 @@ export class ExtensionManager {
           });
 
           if (response.data) {
-            modules[fileName] = response.data;
+            modules[fileName] =
+              typeof response.data === 'string'
+                ? response.data
+                : String(response.data);
           }
         } catch (error) {
           // Only log error for required files
@@ -269,12 +274,17 @@ export class ExtensionManager {
           const fileUrl = `${url}${fileName}.js`;
           console.log(`Downloading test module: ${fileUrl}`);
 
-          const response = await axios.get(fileUrl, {
+          const response = await axios.get<string>(fileUrl, {
             timeout: 15000,
+            responseType: 'text',
+            transformResponse: [(data: string) => data],
           });
 
           if (response.data) {
-            modules[fileName] = response.data;
+            modules[fileName] =
+              typeof response.data === 'string'
+                ? response.data
+                : String(response.data);
           } else {
             throw new Error(`No data received for ${fileName}`);
           }
