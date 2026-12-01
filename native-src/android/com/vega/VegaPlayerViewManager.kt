@@ -171,6 +171,11 @@ class VegaPlayerViewManager : SimpleViewManager<VegaPlayerView>() {
         view.setAddonSubtitlesStateProp(state)
     }
 
+    @ReactProp(name = "subtitleOffsetMs", defaultInt = 0)
+    fun setSubtitleOffsetMs(view: VegaPlayerView, offsetMs: Int) {
+        view.setSubtitleOffsetMsProp(offsetMs)
+    }
+
     override fun receiveCommand(root: VegaPlayerView, commandId: String, args: ReadableArray?) {
         when (commandId) {
             "seek" -> {
@@ -202,6 +207,7 @@ class VegaPlayerViewManager : SimpleViewManager<VegaPlayerView>() {
             .put("onVegaSelectVideo", MapBuilder.of("registrationName", "onVegaSelectVideo"))
             .put("onVegaLoadSubtitleAddon", MapBuilder.of("registrationName", "onVegaLoadSubtitleAddon"))
             .put("onVegaSelectAddonSubtitle", MapBuilder.of("registrationName", "onVegaSelectAddonSubtitle"))
+            .put("onVegaSubtitleOffset", MapBuilder.of("registrationName", "onVegaSubtitleOffset"))
             .put("onVegaSelectServer", MapBuilder.of("registrationName", "onVegaSelectServer"))
             .put("onVegaSelectQualitySource", MapBuilder.of("registrationName", "onVegaSelectQualitySource"))
             .put("onVegaPlayerAction", MapBuilder.of("registrationName", "onVegaPlayerAction"))

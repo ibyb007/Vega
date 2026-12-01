@@ -120,6 +120,7 @@ export interface VegaPlayerProps {
   qualityOptions?: VegaOverlayOption[];
   subtitleAddons?: VegaSubtitleAddonEntry[];
   addonSubtitlesState?: VegaAddonSubtitlesState;
+  subtitleOffsetMs?: number;
   onLoad?: (data: any) => void;
   onProgress?: (data: {
     currentTime: number;
@@ -140,6 +141,7 @@ export interface VegaPlayerProps {
   onSelectVideo?: (data: { mode: string; index: number }) => void;
   onLoadSubtitleAddon?: (data: { addonId: string }) => void;
   onSelectAddonSubtitle?: (data: { addonId: string; index: number }) => void;
+  onSubtitleOffsetChange?: (data: { offsetMs: number }) => void;
   onSelectServer?: (data: { index: number }) => void;
   onSelectQualitySource?: (data: { index: number }) => void;
   onPlayerAction?: (data: {
@@ -197,6 +199,7 @@ export const VegaPlayer = forwardRef<VegaPlayerRef, VegaPlayerProps>((props, ref
     onSelectVideo,
     onLoadSubtitleAddon,
     onSelectAddonSubtitle,
+    onSubtitleOffsetChange,
     onSelectServer,
     onSelectQualitySource,
     onPlayerAction,
@@ -227,6 +230,9 @@ export const VegaPlayer = forwardRef<VegaPlayerRef, VegaPlayerProps>((props, ref
       }
       onVegaSelectAddonSubtitle={
         onSelectAddonSubtitle ? (e: any) => onSelectAddonSubtitle(e.nativeEvent) : undefined
+      }
+      onVegaSubtitleOffset={
+        onSubtitleOffsetChange ? (e: any) => onSubtitleOffsetChange(e.nativeEvent) : undefined
       }
       onVegaSelectServer={onSelectServer ? (e: any) => onSelectServer(e.nativeEvent) : undefined}
       onVegaSelectQualitySource={

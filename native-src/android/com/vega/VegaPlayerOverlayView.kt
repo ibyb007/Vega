@@ -83,6 +83,7 @@ interface VegaOverlayListener {
     fun onSelectVideoTrack(mode: String, index: Int)
     fun onLoadSubtitleAddon(addonId: String)
     fun onSelectAddonSubtitle(addonId: String, index: Int)
+    fun onSubtitleOffsetChanged(offsetMs: Int)
     fun onSelectServer(index: Int)
     fun onSelectQualitySource(index: Int)
     fun onAction(action: String)
@@ -518,6 +519,9 @@ class VegaPlayerOverlayView(
     private var videoTracks: List<VegaTrackItem> = emptyList()
     private var audioTracks: List<VegaTrackItem> = emptyList()
     private var textTracks: List<VegaTrackItem> = emptyList()
+    private var subtitleOffsetMs: Int = 0
+    private var subtitleSyncStatusView: TextView? = null
+    private var subtitleSyncResetBtn: TextView? = null
 
     private var isPaused: Boolean = false
     private var currentSec: Double = 0.0
@@ -1011,6 +1015,14 @@ class VegaPlayerOverlayView(
         }
     }
 
+    fun setSubtitleOffsetMs(offsetMs: Int) {
+        val clamped = offsetMs.coerceIn(-300_000, 300_000)
+        if (this.subtitleOffsetMs == clamped) return
+        this.subtitleOffsetMs = clamped
+        refreshSubtitleSyncControls()
+        updateButtonsAppearance()
+    }
+
     fun showControls() {
         if (!nativeControlsEnabled || overlaySuppressed) return
         hideSeekOverlay()
@@ -1482,13 +1494,19 @@ class VegaPlayerOverlayView(
         audioBoostText.setTextColor(if (boostActive) Color.parseColor("#C4B5FD") else Color.WHITE)
         setPillActiveState(audioBoostBtn, boostActive)
 
-        // Subtitles active highlight
+        // Subtitles active highlight & sync badge
         val subActive = textTracks.any { it.selected } || !addonSubtitlesState.selectedTitle.isNullOrBlank()
-        subtitlesBtnText.setTextColor(if (subActive) Color.parseColor("#C4B5FD") else Color.WHITE)
+        subtitlesBtnText.text = if (subtitleOffsetMs != 0) {
+            "Sub ${formatOffsetShort(subtitleOffsetMs)}"
+        } else {
+            "Subtitles"
+        }
+        val subTintActive = subActive || subtitleOffsetMs != 0
+        subtitlesBtnText.setTextColor(if (subTintActive) Color.parseColor("#C4B5FD") else Color.WHITE)
         (subtitlesBtnIcon.drawable as? VegaVectorIconDrawable)?.setIconColor(
-            if (subActive) Color.parseColor("#C4B5FD") else Color.WHITE,
+            if (subTintActive) Color.parseColor("#C4B5FD") else Color.WHITE,
         )
-        setPillActiveState(subtitlesBtn, subActive)
+        setPillActiveState(subtitlesBtn, subTintActive)
 
         // Quality badge text
         qualityBtnText.text = computeQualityBadge()
@@ -1559,6 +1577,8 @@ class VegaPlayerOverlayView(
         if (activeDialog == ActiveDialog.NONE) return
         activeDialog = ActiveDialog.NONE
         dialogAddonId = null
+        subtitleSyncStatusView = null
+        subtitleSyncResetBtn = null
         dialogBackdrop.visibility = View.GONE
         dialogList.removeAllViews()
         notifyVisibilityChanged()
@@ -1573,6 +1593,8 @@ class VegaPlayerOverlayView(
     }
 
     private fun renderActiveDialog() {
+        subtitleSyncStatusView = null
+        subtitleSyncResetBtn = null
         dialogList.removeAllViews()
         var initialFocusView: View? = null
 
@@ -1624,7 +1646,10 @@ class VegaPlayerOverlayView(
                     }
                 } else {
                     dialogTitleText.text = "Subtitles"
-                    dialogSubtitleText.text = "Select a subtitle track"
+                    dialogSubtitleText.text = "Select a subtitle track or adjust sync"
+
+                    addSubtitleSyncSection()
+                    addDialogSectionLabel("Tracks")
 
                     val anySelected = textTracks.any { it.selected }
                     val offRow = addDialogRow(
@@ -1796,27 +1821,198 @@ class VegaPlayerOverlayView(
             ActiveDialog.NONE -> Unit
         }
 
-        // Lock vertical D-pad focus inside the dialog rows so focus never escapes behind backdrop.
-        val focusableRows = mutableListOf<View>()
+        // Lock D-pad focus inside the dialog rows (supports horizontal multi-button rows like Subtitle Sync).
+        val focusRows = mutableListOf<List<View>>()
         for (i in 0 until dialogList.childCount) {
             val child = dialogList.getChildAt(i)
-            if (child.isFocusable) focusableRows.add(child)
+            if (child.isFocusable) {
+                focusRows.add(listOf(child))
+            } else if (child is ViewGroup) {
+                val rowButtons = mutableListOf<View>()
+                collectFocusableChildren(child, rowButtons)
+                if (rowButtons.isNotEmpty()) {
+                    focusRows.add(rowButtons)
+                }
+            }
         }
-        focusableRows.forEachIndexed { idx, row ->
-            row.nextFocusUpId = if (idx > 0) focusableRows[idx - 1].id else row.id
-            row.nextFocusDownId = if (idx + 1 < focusableRows.size) focusableRows[idx + 1].id else row.id
-            row.nextFocusLeftId = row.id
-            row.nextFocusRightId = row.id
+        focusRows.forEachIndexed { rIdx, cols ->
+            val prevCols = if (rIdx > 0) focusRows[rIdx - 1] else null
+            val nextCols = if (rIdx + 1 < focusRows.size) focusRows[rIdx + 1] else null
+            cols.forEachIndexed { cIdx, btn ->
+                btn.nextFocusLeftId = if (cIdx > 0) cols[cIdx - 1].id else btn.id
+                btn.nextFocusRightId = if (cIdx + 1 < cols.size) cols[cIdx + 1].id else btn.id
+                btn.nextFocusUpId = if (prevCols != null) {
+                    val targetIdx = if (cols.size == 1 && prevCols.size > 1) prevCols.size / 2 else min(cIdx, prevCols.lastIndex)
+                    prevCols[targetIdx].id
+                } else {
+                    btn.id
+                }
+                btn.nextFocusDownId = if (nextCols != null) {
+                    val targetIdx = if (cols.size == 1 && nextCols.size > 1) nextCols.size / 2 else min(cIdx, nextCols.lastIndex)
+                    nextCols[targetIdx].id
+                } else {
+                    btn.id
+                }
+            }
         }
 
         listener.onRequestPlayerRelayout()
-        val targetFocus = initialFocusView?.takeIf { it.isFocusable } ?: focusableRows.firstOrNull()
+        val firstFocusable = focusRows.firstOrNull()?.firstOrNull()
+        val targetFocus = initialFocusView?.takeIf { it.isFocusable } ?: firstFocusable
         targetFocus?.let { row ->
             post {
                 row.requestFocus()
                 dialogScroll.smoothScrollTo(0, max(0, row.top - dp(40)))
             }
         }
+    }
+
+    private fun collectFocusableChildren(group: ViewGroup, out: MutableList<View>) {
+        for (i in 0 until group.childCount) {
+            val child = group.getChildAt(i)
+            if (child.visibility != View.VISIBLE) continue
+            if (child.isFocusable) {
+                out.add(child)
+            } else if (child is ViewGroup) {
+                collectFocusableChildren(child, out)
+            }
+        }
+    }
+
+    private fun addSubtitleSyncSection() {
+        val syncBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            background = GradientDrawable().apply {
+                setColor(Color.argb(24, 255, 255, 255))
+                cornerRadius = dpF(12)
+                setStroke(dp(1), Color.argb(28, 255, 255, 255))
+            }
+            setPadding(dp(14), dp(11), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(9)
+            }
+        }
+
+        val titleTv = TextView(context).apply {
+            text = "SUBTITLE SYNC"
+            setTextColor(Color.parseColor("#B4B9C4"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val statusTv = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        subtitleSyncStatusView = statusTv
+
+        headerRow.addView(titleTv)
+        headerRow.addView(statusTv)
+        syncBox.addView(headerRow)
+
+        val buttonsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+
+        val steps = listOf(
+            Pair("-1s", -1000),
+            Pair("-0.2s", -200),
+            Pair("Reset", 0),
+            Pair("+0.2s", 200),
+            Pair("+1s", 1000),
+        )
+
+        steps.forEachIndexed { idx, (label, deltaMs) ->
+            val isReset = deltaMs == 0
+            val btn = TextView(context).apply {
+                id = View.generateViewId()
+                text = label
+                gravity = Gravity.CENTER
+                isFocusable = true
+                isClickable = true
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                background = buildDialogRowBg(
+                    focused = false,
+                    selected = isReset && subtitleOffsetMs != 0,
+                )
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                    if (idx < steps.lastIndex) rightMargin = dp(6)
+                }
+            }
+            if (isReset) {
+                subtitleSyncResetBtn = btn
+            }
+            btn.setOnFocusChangeListener { v, hasFocus ->
+                val sel = isReset && subtitleOffsetMs != 0
+                v.background = buildDialogRowBg(focused = hasFocus, selected = sel)
+                val s = if (hasFocus) 1.04f else 1.0f
+                v.animate().scaleX(s).scaleY(s).setDuration(70L).start()
+            }
+            btn.setOnClickListener {
+                adjustSubtitleOffset(deltaMs)
+            }
+            buttonsRow.addView(btn)
+        }
+
+        syncBox.addView(buttonsRow)
+        dialogList.addView(syncBox)
+        refreshSubtitleSyncControls()
+    }
+
+    private fun adjustSubtitleOffset(deltaMs: Int) {
+        val next = if (deltaMs == 0) 0 else (subtitleOffsetMs + deltaMs).coerceIn(-300_000, 300_000)
+        subtitleOffsetMs = next
+        refreshSubtitleSyncControls()
+        updateButtonsAppearance()
+        listener.onSubtitleOffsetChanged(next)
+    }
+
+    private fun refreshSubtitleSyncControls() {
+        val statusTv = subtitleSyncStatusView
+        if (statusTv != null) {
+            statusTv.text = formatOffsetStatus(subtitleOffsetMs)
+            statusTv.setTextColor(
+                if (subtitleOffsetMs != 0) Color.parseColor("#C4B5FD") else Color.parseColor("#9CA3AF"),
+            )
+        }
+        val resetBtn = subtitleSyncResetBtn
+        if (resetBtn != null) {
+            resetBtn.alpha = if (subtitleOffsetMs != 0) 1.0f else 0.55f
+            resetBtn.background = buildDialogRowBg(
+                focused = resetBtn.isFocused,
+                selected = subtitleOffsetMs != 0,
+            )
+        }
+    }
+
+    private fun formatOffsetShort(offsetMs: Int): String {
+        val sec = offsetMs / 1000.0
+        return String.format(Locale.US, "%+.1fs", sec)
+    }
+
+    private fun formatOffsetStatus(offsetMs: Int): String {
+        if (offsetMs == 0) return "0.0s · Synced"
+        val sec = offsetMs / 1000.0
+        val dir = if (offsetMs > 0) "Delayed" else "Earlier"
+        return String.format(Locale.US, "%+.1fs · %s", sec, dir)
     }
 
     private fun addDialogSectionLabel(text: String) {

@@ -33,7 +33,9 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.DefaultDashChunkSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
@@ -225,6 +227,14 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
             )
         }
 
+        override fun onSubtitleOffsetChanged(offsetMs: Int) {
+            setSubtitleOffsetMsInternal(offsetMs, updateOverlay = false)
+            dispatchEvent(
+                "onVegaSubtitleOffset",
+                Arguments.createMap().apply { putInt("offsetMs", offsetMs) },
+            )
+        }
+
         override fun onSelectServer(index: Int) {
             dispatchEvent(
                 "onVegaSelectServer",
@@ -282,6 +292,8 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
 
     private var player: ExoPlayer? = null
     private var trackSelector: DefaultTrackSelector? = null
+    private var syncTextRenderer: VegaSyncTextRenderer? = null
+    private var subtitleOffsetMs: Int = 0
 
     // Props
     private var sourceUri: String = ""
@@ -599,6 +611,30 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         pushOverlaySourceOptions()
     }
 
+    fun setSubtitleOffsetMsProp(offsetMs: Int) {
+        setSubtitleOffsetMsInternal(offsetMs, updateOverlay = true)
+    }
+
+    private fun setSubtitleOffsetMsInternal(offsetMs: Int, updateOverlay: Boolean) {
+        val clamped = offsetMs.coerceIn(-300_000, 300_000)
+        subtitleOffsetMs = clamped
+        if (updateOverlay) {
+            overlayView.setSubtitleOffsetMs(clamped)
+        }
+        pushSubtitleOffsetToRenderer()
+    }
+
+    private fun pushSubtitleOffsetToRenderer() {
+        val exo = player ?: return
+        val target = syncTextRenderer ?: return
+        val offsetUs = subtitleOffsetMs.toLong() * 1000L
+        val rawPosUs = exo.currentPosition.coerceAtLeast(0L) * 1000L
+        exo.createMessage(target)
+            .setType(VegaSyncTextRenderer.MSG_SET_SUBTITLE_OFFSET_US)
+            .setPayload(VegaSubtitleOffsetPayload(offsetUs = offsetUs, rawMediaPositionUs = rawPosUs))
+            .send()
+    }
+
     fun showControlsCommand() {
         overlayView.showControls()
     }
@@ -707,6 +743,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         try {
             val mediaSource = buildMediaSource(sourceUri, sourceType, sourceHeaders, drmConfig, sideLoadedTracks)
             exo.setMediaSource(mediaSource)
+            pushSubtitleOffsetToRenderer()
             exo.prepare()
             exo.playWhenReady = !isPaused
             updateKeepScreenOn()
@@ -737,7 +774,23 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
             }
             .build()
 
-        val renderersFactory = DefaultRenderersFactory(reactContext)
+        val renderersFactory = object : DefaultRenderersFactory(reactContext) {
+            override fun buildTextRenderers(
+                context: Context,
+                output: TextOutput,
+                outputLooper: Looper,
+                extensionRendererMode: Int,
+                out: java.util.ArrayList<Renderer>,
+            ) {
+                val built = java.util.ArrayList<Renderer>()
+                super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, built)
+                for (r in built) {
+                    val wrapped = VegaSyncTextRenderer(r, subtitleOffsetMs.toLong() * 1000L)
+                    syncTextRenderer = wrapped
+                    out.add(wrapped)
+                }
+            }
+        }
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
             .forceEnableMediaCodecAsynchronousQueueing()
@@ -846,7 +899,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
             }
         }
 
-        return mediaSource
+        return VegaSyncMediaSource(mediaSource)
     }
 
     private fun buildDrmSessionManagerProvider(
@@ -1451,6 +1504,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         }
         player = null
         trackSelector = null
+        syncTextRenderer = null
         isPrepared = false
     }
 

@@ -451,6 +451,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     { title: string; language: string; type: string; uri: string }[]
   >([]);
   const pendingAddonTitleRef = useRef<string | null>(null);
+  const [subtitleOffsetMs, setSubtitleOffsetMs] = useState<number>(0);
 
   // Kept in sync on every render so background progress callbacks know when any
   // overlay/control bar/dialog is open (e.g. suppressing auto Skip Intro popup).
@@ -1219,7 +1220,12 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     setAddonPanel(null);
     setSelectedAddonSubTitle(null);
     pendingAddonTitleRef.current = null;
+    setSubtitleOffsetMs(0);
   }, [imdbId, addonSeason, addonEpisode]);
+
+  useEffect(() => {
+    setSubtitleOffsetMs(0);
+  }, [streamUrl, episodeId, currentEpisodeIndex]);
 
   const openAddonPanel = useCallback(
     (addon: SubtitleAddon) => {
@@ -1262,6 +1268,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
       pendingRecoverySeekRef.current = currentProgRef.current.currentTime || 0;
       pendingAddonTitleRef.current = trackTitle;
       setSelectedAddonSubTitle(trackTitle);
+      setSubtitleOffsetMs(0);
       setAddonTracks([
         {
           title: trackTitle,
@@ -1513,6 +1520,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
         qualityOptions={nativeQualityOptions}
         subtitleAddons={nativeSubtitleAddons}
         addonSubtitlesState={nativeAddonSubtitlesState}
+        subtitleOffsetMs={subtitleOffsetMs}
         onTogglePause={({ paused: nextPaused }) => {
           setPaused(nextPaused);
           if (nextPaused) {
@@ -1535,10 +1543,16 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
         }}
         onSelectText={({ index, disabled }) => {
           userChoseSubtitleRef.current = true;
+          const prevIdx =
+            selectedSub.type === SelectedTrackType.INDEX ? Number(selectedSub.value) : -1;
           if (disabled || index < 0) {
             setSelectedAddonSubTitle(null);
             setSelectedSub({ type: SelectedTrackType.DISABLED });
+            setSubtitleOffsetMs(0);
           } else {
+            if (prevIdx !== index) {
+              setSubtitleOffsetMs(0);
+            }
             setSelectedSub({ type: SelectedTrackType.INDEX, value: index });
           }
         }}
@@ -1562,6 +1576,9 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
           if (addon && sub) {
             selectAddonSubtitle(addon, sub, index + 1);
           }
+        }}
+        onSubtitleOffsetChange={({ offsetMs }) => {
+          setSubtitleOffsetMs(offsetMs);
         }}
         onSelectServer={({ index }) => {
           const srv = servers[index];
