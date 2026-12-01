@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.TextUtils
+import android.text.format.DateFormat
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -28,8 +29,10 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -642,6 +645,7 @@ class VegaPlayerOverlayView(
     private var currentSec: Double = 0.0
     private var bufferedSec: Double = 0.0
     private var durationSec: Double = 0.0
+    private var playbackRate: Float = 1.0f
 
     // Interactive HUD state
     private val activePillButtons = mutableSetOf<View>()
@@ -658,11 +662,15 @@ class VegaPlayerOverlayView(
     private var scrubDisplayHoldUntilMs: Long = 0L
     private var lastSeekDeltaLabel: String = ""
 
-    // Consumes matching BACK ACTION_UP when ACTION_DOWN handled closing an overlay/dialog
+    // Consumes matching BACK/CENTER ACTION_UP when ACTION_DOWN handled closing or opening UI
     private var consumedBackDown: Boolean = false
+    private var consumedConfirmDown: Boolean = false
 
     // View references
     private val playerFocusAnchor: View
+    private val topClockCard: LinearLayout
+    private val clockTimeLeftText: TextView
+    private val clockEndsAtText: TextView
     private val subtitleDelayCard: LinearLayout
     private val subtitleDelayValueText: TextView
     private val subtitleDelaySlider: VegaSubtitleDelaySliderView
@@ -724,6 +732,10 @@ class VegaPlayerOverlayView(
         }
     }
 
+    private val clockTickRunnable = Runnable {
+        updateTopClockOverlay()
+    }
+
     init {
         clipChildren = false
         clipToPadding = false
@@ -737,6 +749,45 @@ class VegaPlayerOverlayView(
             layoutParams = LayoutParams(1, 1, Gravity.TOP or Gravity.START)
         }
         addView(playerFocusAnchor)
+
+        // ---- NuvioTV-style Top-Right Time Left & Ends-At Clock Overlay ----
+        topClockCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            visibility = View.GONE
+            isFocusable = false
+            isClickable = false
+            background = GradientDrawable().apply {
+                setColor(Color.argb(128, 10, 10, 16))
+                cornerRadius = dpF(12)
+                setStroke(dp(1), Color.argb(26, 255, 255, 255))
+            }
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(24)
+                rightMargin = dp(28)
+            }
+        }
+        clockTimeLeftText = TextView(context).apply {
+            setTextColor(Color.argb(245, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.END
+            setShadowLayer(4f, 0f, 1f, Color.argb(160, 0, 0, 0))
+        }
+        clockEndsAtText = TextView(context).apply {
+            setTextColor(Color.argb(200, 229, 231, 235))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT
+            gravity = Gravity.END
+            setShadowLayer(4f, 0f, 1f, Color.argb(160, 0, 0, 0))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            }
+        }
+        topClockCard.addView(clockTimeLeftText)
+        topClockCard.addView(clockEndsAtText)
+        addView(topClockCard)
 
         // ---- Seek-Only Floating Overlay ----
         seekOverlayCard = LinearLayout(context).apply {
@@ -1226,6 +1277,18 @@ class VegaPlayerOverlayView(
             seekOverlayTrack.bufferedSec = this.bufferedSec
             seekOverlayTimeText.text = "${formatTime(this.currentSec)} / ${formatTime(this.durationSec)}"
         }
+        if (controlsVisible) {
+            updateTopClockOverlay()
+        }
+    }
+
+    fun setPlaybackRate(rate: Float) {
+        if (rate > 0f && this.playbackRate != rate) {
+            this.playbackRate = rate
+            if (controlsVisible) {
+                updateTopClockOverlay()
+            }
+        }
     }
 
     fun updateTracks(
@@ -1268,8 +1331,12 @@ class VegaPlayerOverlayView(
         }
         rebuildButtonFocusChain()
         resetInactivityTimer()
+        updateTopClockOverlay()
+        if (activeDialog == ActiveDialog.NONE) {
+            playPauseBtn.requestFocus()
+        }
         post {
-            if (activeDialog == ActiveDialog.NONE) {
+            if (controlsVisible && activeDialog == ActiveDialog.NONE) {
                 playPauseBtn.requestFocus()
             }
         }
@@ -1302,6 +1369,7 @@ class VegaPlayerOverlayView(
         handler.removeCallbacks(inactivityHideRunnable)
         handler.removeCallbacks(seekOverlayHideRunnable)
         handler.removeCallbacks(subtitleDelayHideRunnable)
+        handler.removeCallbacks(clockTickRunnable)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -1382,6 +1450,16 @@ class VegaPlayerOverlayView(
                     return true
                 }
                 return false
+            }
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            keyCode == KeyEvent.KEYCODE_ENTER ||
+            keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        ) {
+            if (event.action == KeyEvent.ACTION_UP && consumedConfirmDown) {
+                consumedConfirmDown = false
+                return true
             }
         }
 
@@ -1486,7 +1564,15 @@ class VegaPlayerOverlayView(
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.repeatCount > 0) {
+                        consumedConfirmDown = true
+                        return true
+                    }
                     togglePlayPause()
+                    if (isPaused) {
+                        consumedConfirmDown = true
+                        showControls()
+                    }
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_UP,
@@ -1627,6 +1713,7 @@ class VegaPlayerOverlayView(
         val wasVisible = controlsVisible
         controlsVisible = false
         controlsContainer.visibility = View.GONE
+        updateTopClockOverlay()
         if (requestRootFocus && nativeControlsEnabled && !overlaySuppressed) {
             post { playerFocusAnchor.requestFocus() }
         }
@@ -1862,6 +1949,7 @@ class VegaPlayerOverlayView(
         dialogAddonId = null
         lastDialogTriggerView = trigger
         dialogBackdrop.visibility = View.VISIBLE
+        updateTopClockOverlay()
         renderActiveDialog()
         notifyVisibilityChanged()
         listener.onRequestPlayerRelayout()
@@ -1874,6 +1962,7 @@ class VegaPlayerOverlayView(
         subtitleDelayDialogValueView = null
         dialogBackdrop.visibility = View.GONE
         dialogList.removeAllViews()
+        updateTopClockOverlay()
         notifyVisibilityChanged()
         if (controlsVisible) {
             resetInactivityTimer()
@@ -2228,6 +2317,7 @@ class VegaPlayerOverlayView(
         hideSeekOverlay()
         refreshSubtitleDelayViews()
         subtitleDelayCard.visibility = View.VISIBLE
+        updateTopClockOverlay()
         resetSubtitleDelayHideTimer()
         notifyVisibilityChanged()
         listener.onRequestPlayerRelayout()
@@ -2239,6 +2329,7 @@ class VegaPlayerOverlayView(
         val wasVisible = subtitleDelayOverlayVisible
         subtitleDelayOverlayVisible = false
         subtitleDelayCard.visibility = View.GONE
+        updateTopClockOverlay()
         if (requestRootFocus && nativeControlsEnabled && !overlaySuppressed) {
             post { playerFocusAnchor.requestFocus() }
         }
@@ -2490,6 +2581,54 @@ class VegaPlayerOverlayView(
                 selected -> setStroke(dp(1), Color.parseColor("#8A5CF6"))
                 else -> setStroke(dp(1), Color.argb(18, 255, 255, 255))
             }
+        }
+    }
+
+    private fun updateTopClockOverlay() {
+        handler.removeCallbacks(clockTickRunnable)
+        val shouldShow = nativeControlsEnabled &&
+            !overlaySuppressed &&
+            controlsVisible &&
+            activeDialog == ActiveDialog.NONE &&
+            !subtitleDelayOverlayVisible
+        if (!shouldShow) {
+            topClockCard.visibility = View.GONE
+            return
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val timeFormatter = DateFormat.getTimeFormat(context)
+        if (durationSec > 0.0) {
+            val effectiveSpeed = if (playbackRate > 0f) playbackRate else 1f
+            val remainingMediaMs = ((durationSec - currentSec).coerceAtLeast(0.0) * 1000.0).toLong()
+            val remainingMs = ceil(remainingMediaMs.toDouble() / effectiveSpeed.toDouble()).toLong()
+            val endTimeText = timeFormatter.format(Date(nowMs + remainingMs))
+
+            clockTimeLeftText.text = formatTimeLeft(remainingMs)
+            clockEndsAtText.text = "Ends at $endTimeText"
+            clockEndsAtText.visibility = View.VISIBLE
+        } else {
+            clockTimeLeftText.text = timeFormatter.format(Date(nowMs))
+            clockEndsAtText.visibility = View.GONE
+        }
+
+        topClockCard.visibility = View.VISIBLE
+        val nextDelayMs = (1_000L - (nowMs % 1_000L)).coerceAtLeast(250L)
+        handler.postDelayed(clockTickRunnable, nextDelayMs)
+    }
+
+    private fun formatTimeLeft(remainingMs: Long): String {
+        val totalSeconds = (remainingMs / 1000L).coerceAtLeast(0L)
+        if (totalSeconds < 60L) {
+            return "${totalSeconds}s left"
+        }
+        val totalMinutes = (totalSeconds + 59L) / 60L
+        val hours = totalMinutes / 60L
+        val minutes = totalMinutes % 60L
+        return when {
+            hours > 0L && minutes > 0L -> "${hours}h ${minutes}m left"
+            hours > 0L -> "${hours}h left"
+            else -> "${minutes}m left"
         }
     }
 

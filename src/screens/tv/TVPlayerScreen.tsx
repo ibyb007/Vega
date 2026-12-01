@@ -562,9 +562,14 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
   const prevStreamUrlRef = useRef(streamUrl);
   const pendingRecoverySeekRef = useRef<number | null>(null);
   const recoveryAttemptsRef = useRef(0);
-  // Expired-link recovery, per source: reload the same link once, then ask the
-  // provider for new links once and stay on the same server.
-  const linkRecoveryRef = useRef<{ url: string; reloaded: boolean; refreshed: boolean } | null>(null);
+  // Expired-link recovery per source lineage: reload same link once, then ask
+  // the provider for new links up to twice before trying the next server.
+  const MAX_LINK_REFRESH_ATTEMPTS = 2;
+  const linkRecoveryRef = useRef<{
+    lastUrl: string;
+    reloaded: boolean;
+    refreshAttempts: number;
+  } | null>(null);
   const pendingLinkRefreshRef = useRef<string | null>(null);
   const linkRefreshCountRef = useRef(0);
   const activeMediaUrlRef = useRef(streamUrl);
@@ -719,11 +724,14 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     const next = idx >= 0 ? options[idx + 1] : undefined;
     if (next) {
       ToastAndroid.show('Torrent unavailable, trying next source', ToastAndroid.SHORT);
+      linkRecoveryRef.current = null;
       setActiveMediaUrl(next.url);
       setActiveHeaders(next.headers);
       setActiveSourceType(next.sourceType);
     } else {
       ToastAndroid.show(`Torrent error: ${torrent.error}`, ToastAndroid.LONG);
+      setBuffering(false);
+      setPaused(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [torrentFailed]);
@@ -775,6 +783,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     const label = next.server?.trim() || next.name || 'next source';
     ToastAndroid.show(`Server unavailable, trying next: ${label}`, ToastAndroid.SHORT);
     autoSwitchedFromRef.current = activeMediaUrl;
+    linkRecoveryRef.current = null;
     setBuffering(true);
     setActiveMediaUrl(next.url);
     setActiveHeaders(next.headers);
@@ -1756,13 +1765,17 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
           }
 
           // Link failed (often an expired link). Reload the same link once,
-          // then ask the provider for new links once and carry on with the same
-          // server from the same position. Only when that gives nothing do we
-          // move to another server.
+          // then ask the provider for new links up to twice and carry on with
+          // the same server from the same position. Only after those fail do we
+          // move to the next server (or pause if no server is left).
           const failedUrl = activeMediaUrl;
           if (pendingLinkRefreshRef.current === failedUrl) return;
-          if (linkRecoveryRef.current?.url !== failedUrl) {
-            linkRecoveryRef.current = { url: failedUrl, reloaded: false, refreshed: false };
+          if (!linkRecoveryRef.current || linkRecoveryRef.current.lastUrl !== failedUrl) {
+            linkRecoveryRef.current = {
+              lastUrl: failedUrl,
+              reloaded: false,
+              refreshAttempts: 0,
+            };
           }
           const recovery = linkRecoveryRef.current;
           const startedBefore = playbackStartedRef.current;
@@ -1778,68 +1791,74 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
           }
 
           const recoveryLink = episodes[currentEpisodeIndex]?.link || itemLink;
-          if (
-            !recovery.refreshed &&
-            recoveryLink &&
-            providerValue &&
-            linkRefreshCountRef.current < 3
-          ) {
-            recovery.refreshed = true;
-            linkRefreshCountRef.current += 1;
-            pendingLinkRefreshRef.current = failedUrl;
-            setBuffering(true);
-            ToastAndroid.show('Getting a new link', ToastAndroid.SHORT);
-            let fresh: any;
-            let freshList: any[] = [];
-            try {
-              freshList =
-                (await providerManager.getStream({
-                  link: recoveryLink,
-                  type: episodes.length > 0 ? 'series' : 'movie',
-                  providerValue,
-                })) || [];
-              const current =
-                qualities.find((q) => q.url === failedUrl) ||
-                servers.find((q) => q.url === failedUrl);
-              fresh = matchSameServer(freshList, current);
-              // Without server names to match on, a single result is still the
-              // same video; never guess among several.
-              if (!fresh && !current?.server && freshList.length === 1) fresh = freshList[0];
-            } catch (e) {
-              console.warn('[TVPlayerScreen] Link refresh failed:', e);
-            } finally {
-              if (pendingLinkRefreshRef.current === failedUrl) pendingLinkRefreshRef.current = null;
-            }
-            // Viewer switched source/episode while we waited.
-            if (activeMediaUrlRef.current !== failedUrl) return;
-            if (fresh?.link && fresh.link !== failedUrl) {
-              if (startedBefore) pendingRecoverySeekRef.current = resumeAt;
-              setRefreshedOptions({
-                qualities: remapOptions(qualities, freshList),
-                servers: remapOptions(servers, freshList),
-              });
-              setActiveMediaUrl(fresh.link);
-              setActiveHeaders(fresh.headers);
-              setActiveSourceType(fresh.type);
-              setActiveDrm(fresh.drm);
-              return;
+          if (recoveryLink && providerValue) {
+            while (recovery.refreshAttempts < MAX_LINK_REFRESH_ATTEMPTS) {
+              const attemptNum = recovery.refreshAttempts + 1;
+              recovery.refreshAttempts = attemptNum;
+              linkRefreshCountRef.current += 1;
+              pendingLinkRefreshRef.current = failedUrl;
+              setBuffering(true);
+              ToastAndroid.show(
+                `Getting a new link (${attemptNum}/${MAX_LINK_REFRESH_ATTEMPTS})`,
+                ToastAndroid.SHORT
+              );
+              let fresh: any;
+              let freshList: any[] = [];
+              try {
+                freshList =
+                  (await providerManager.getStream({
+                    link: recoveryLink,
+                    type: episodes.length > 0 ? 'series' : 'movie',
+                    providerValue,
+                  })) || [];
+                const current =
+                  qualities.find((q) => q.url === failedUrl) ||
+                  servers.find((q) => q.url === failedUrl);
+                fresh = matchSameServer(freshList, current);
+                // Without server names to match on, a single result is still the
+                // same video; never guess among several.
+                if (!fresh && !current?.server && freshList.length === 1) fresh = freshList[0];
+              } catch (e) {
+                console.warn('[TVPlayerScreen] Link refresh failed:', e);
+              } finally {
+                if (pendingLinkRefreshRef.current === failedUrl) pendingLinkRefreshRef.current = null;
+              }
+              // Viewer switched source/episode while we waited.
+              if (activeMediaUrlRef.current !== failedUrl) return;
+              if (fresh?.link && fresh.link !== failedUrl) {
+                if (startedBefore) pendingRecoverySeekRef.current = resumeAt;
+                // Keep refreshAttempts count across this generated link so at most
+                // 2 new-link attempts run before moving to the next server.
+                recovery.lastUrl = fresh.link;
+                recovery.reloaded = true;
+                setRefreshedOptions({
+                  qualities: remapOptions(qualities, freshList),
+                  servers: remapOptions(servers, freshList),
+                });
+                setActiveMediaUrl(fresh.link);
+                setActiveHeaders(fresh.headers);
+                setActiveSourceType(fresh.type);
+                setActiveDrm(fresh.drm);
+                return;
+              }
+              if (recovery.refreshAttempts < MAX_LINK_REFRESH_ATTEMPTS) {
+                await new Promise((resolve) => setTimeout(resolve, 500));
+                if (activeMediaUrlRef.current !== failedUrl) return;
+              }
             }
           }
 
           if (startedBefore) pendingRecoverySeekRef.current = resumeAt;
           if (tryNextSourceAfterStartError()) return;
-          if (!startedBefore) {
-            ToastAndroid.show(
-              'No working server found. Open the Server menu to pick another one.',
-              ToastAndroid.LONG
-            );
-            setBuffering(false);
-            return;
-          }
           pendingRecoverySeekRef.current = null;
-
-          ToastAndroid.show(`Playback error: ${err.error?.errorString || 'Failed to play stream'}`, ToastAndroid.LONG);
+          setPaused(true);
           setBuffering(false);
+          ToastAndroid.show(
+            startedBefore
+              ? `Playback error: ${err.error?.errorString || 'Stream failed'}. Playback paused.`
+              : 'No working server available. Playback paused.',
+            ToastAndroid.LONG
+          );
         }}
       />
       )}

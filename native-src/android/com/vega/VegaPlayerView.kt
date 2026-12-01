@@ -461,6 +461,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         if (rate > 0f) {
             playbackRate = rate
             player?.setPlaybackSpeed(rate)
+            overlayView.setPlaybackRate(rate)
         }
     }
 
@@ -805,6 +806,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         if (playbackRate > 0f && playbackRate != 1.0f) {
             exo.setPlaybackSpeed(playbackRate)
         }
+        overlayView.setPlaybackRate(playbackRate)
         player = exo
         playerView.player = exo
         audioBoost.apply(exo.audioSessionId)
