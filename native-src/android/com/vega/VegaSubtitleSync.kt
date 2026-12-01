@@ -262,7 +262,7 @@ private class VegaCachingTextSampleStream(
             }
             buffer.clear()
             buffer.timeUs = pkt.timeUs
-            buffer.flags = pkt.flags
+            buffer.setFlags(pkt.flags)
             if ((readFlags and SampleStream.FLAG_OMIT_SAMPLE_DATA) == 0 && pkt.data.isNotEmpty()) {
                 buffer.ensureSpaceForWrite(pkt.data.size)
                 buffer.data?.put(pkt.data)
@@ -279,7 +279,7 @@ private class VegaCachingTextSampleStream(
                 if (!buffer.isEndOfStream &&
                     (readFlags and (SampleStream.FLAG_PEEK or SampleStream.FLAG_OMIT_SAMPLE_DATA)) == 0
                 ) {
-                    appendPacket(CachedPacket(buffer.timeUs, buffer.flags, extractPacketBytes(buffer)))
+                    appendPacket(CachedPacket(buffer.timeUs, extractPacketFlags(buffer), extractPacketBytes(buffer)))
                 }
             }
         }
@@ -319,6 +319,14 @@ private class VegaCachingTextSampleStream(
         private const val MAX_CACHED_PACKETS = 12_000
         private const val TRIM_BATCH = 500
         private val EMPTY_BYTES = ByteArray(0)
+
+        private fun extractPacketFlags(buffer: DecoderInputBuffer): Int {
+            var f = 0
+            if (buffer.isKeyFrame()) f = f or C.BUFFER_FLAG_KEY_FRAME
+            if (buffer.isLastSample()) f = f or C.BUFFER_FLAG_LAST_SAMPLE
+            if (buffer.hasSupplementalData()) f = f or C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA
+            return f
+        }
 
         private fun extractPacketBytes(buffer: DecoderInputBuffer): ByteArray {
             val data = buffer.data ?: return EMPTY_BYTES
