@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -22,6 +23,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -29,6 +31,10 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import coil.ImageLoader
+import coil.dispose
+import coil.request.ImageRequest
+import com.facebook.react.modules.network.OkHttpClientProvider
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -36,6 +42,23 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+data class VegaPauseCastMember(
+    val name: String,
+    val character: String = "",
+    val photo: String = "",
+)
+
+data class VegaPauseMetadata(
+    val title: String = "",
+    val logoUrl: String = "",
+    val year: String = "",
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String = "",
+    val description: String = "",
+    val cast: List<VegaPauseCastMember> = emptyList(),
+)
 
 data class VegaOverlayOption(
     val title: String,
@@ -599,6 +622,7 @@ class VegaPlayerOverlayView(
             if (field != value) {
                 field = value
                 if (!value) {
+                    cancelPauseOverlay(requestRootFocus = false, notify = false)
                     hideSubtitleDelayOverlay(requestRootFocus = false, notify = false)
                     hideControlsInternal(requestRootFocus = false, notify = true)
                     hideSeekOverlay()
@@ -612,11 +636,13 @@ class VegaPlayerOverlayView(
             if (field != value) {
                 field = value
                 if (value) {
+                    cancelPauseOverlay(requestRootFocus = false, notify = false)
                     hideSubtitleDelayOverlay(requestRootFocus = false, notify = false)
                     hideControlsInternal(requestRootFocus = false, notify = true)
                     hideSeekOverlay()
                 } else if (nativeControlsEnabled) {
                     post { requestPlayerFocusIfUnfocused() }
+                    schedulePauseOverlay()
                 }
             }
         }
@@ -628,6 +654,8 @@ class VegaPlayerOverlayView(
     private var resizeMode: String = "contain"
     private var selectedSourceQualityLabel: String = ""
     private var activeMediaUrl: String = ""
+    private var hasLoadedPlayback: Boolean = false
+    private var pauseMetadata: VegaPauseMetadata = VegaPauseMetadata()
 
     private var serverOptions: List<VegaOverlayOption> = emptyList()
     private var qualityOptions: List<VegaOverlayOption> = emptyList()
@@ -647,9 +675,14 @@ class VegaPlayerOverlayView(
     private var durationSec: Double = 0.0
     private var playbackRate: Float = 1.0f
 
-    // Interactive HUD state
+    // Interactive HUD & Pause Overlay state
     private val activePillButtons = mutableSetOf<View>()
     private var controlsVisible: Boolean = false
+    private var pauseOverlayVisible: Boolean = false
+    private var selectedCastMember: VegaPauseCastMember? = null
+    private val pauseCastChips = mutableListOf<TextView>()
+    private var activeLogoUrlRequest: String = ""
+    private var activeCastPhotoUrlRequest: String = ""
     private var activeDialog: ActiveDialog = ActiveDialog.NONE
     private var dialogAddonId: String? = null
     private var lastDialogTriggerView: View? = null
@@ -668,6 +701,25 @@ class VegaPlayerOverlayView(
 
     // View references
     private val playerFocusAnchor: View
+    private val pauseOverlayContainer: FrameLayout
+    private val pauseOverlayFocusAnchor: View
+    private val pauseClockText: TextView
+    private val pauseMetaContainer: LinearLayout
+    private val pauseLogoImage: ImageView
+    private val pauseTitleText: TextView
+    private val pauseMetaSubtitleText: TextView
+    private val pauseEpisodeTitleText: TextView
+    private val pauseDescText: TextView
+    private val pauseCastLabel: TextView
+    private val pauseCastScroll: HorizontalScrollView
+    private val pauseCastRow: LinearLayout
+    private val pauseCastDetailContainer: LinearLayout
+    private val pauseCastBackBtn: TextView
+    private val pauseCastPhotoFallback: TextView
+    private val pauseCastPhotoImage: ImageView
+    private val pauseCastDetailName: TextView
+    private val pauseCastDetailRole: TextView
+
     private val topClockCard: LinearLayout
     private val clockTimeLeftText: TextView
     private val clockEndsAtText: TextView
@@ -736,6 +788,16 @@ class VegaPlayerOverlayView(
         updateTopClockOverlay()
     }
 
+    private val pauseOverlayDelayRunnable = Runnable {
+        if (canSchedulePauseOverlay() && !pauseOverlayVisible) {
+            showPauseOverlay()
+        }
+    }
+
+    private val pauseClockRunnable = Runnable {
+        updatePauseClockText()
+    }
+
     init {
         clipChildren = false
         clipToPadding = false
@@ -749,6 +811,268 @@ class VegaPlayerOverlayView(
             layoutParams = LayoutParams(1, 1, Gravity.TOP or Gravity.START)
         }
         addView(playerFocusAnchor)
+
+        // ---- NuvioTV-style "You're watching" Pause Overlay ----
+        pauseOverlayContainer = FrameLayout(context).apply {
+            visibility = View.GONE
+            clipChildren = false
+            clipToPadding = false
+            isFocusable = false
+            isClickable = false
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        pauseOverlayFocusAnchor = View(context).apply {
+            id = View.generateViewId()
+            isFocusable = true
+            isFocusableInTouchMode = false
+            layoutParams = LayoutParams(1, 1, Gravity.TOP or Gravity.START)
+        }
+        val pauseLeftScrim = View(context).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    Color.argb(232, 0, 0, 0),
+                    Color.argb(148, 0, 0, 0),
+                    Color.argb(46, 0, 0, 0),
+                ),
+            )
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        val pauseBottomScrim = View(context).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(
+                    Color.argb(32, 0, 0, 0),
+                    Color.argb(92, 0, 0, 0),
+                    Color.argb(236, 0, 0, 0),
+                ),
+            )
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        pauseClockText = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 32f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setShadowLayer(6f, 0f, 2f, Color.argb(170, 0, 0, 0))
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(32)
+                rightMargin = dp(48)
+            }
+        }
+
+        pauseMetaContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LayoutParams(dp(640), LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
+                leftMargin = dp(48)
+                bottomMargin = dp(48)
+            }
+        }
+        val pauseWatchingLabel = TextView(context).apply {
+            text = "You're watching"
+            setTextColor(Color.parseColor("#B4B9C4"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        pauseLogoImage = ImageView(context).apply {
+            visibility = View.GONE
+            adjustViewBounds = true
+            maxWidth = dp(340)
+            maxHeight = dp(84)
+            scaleType = ImageView.ScaleType.FIT_START
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(84)).apply {
+                topMargin = dp(8)
+            }
+        }
+        pauseTitleText = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setShadowLayer(6f, 0f, 2f, Color.argb(160, 0, 0, 0))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        pauseMetaSubtitleText = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(Color.parseColor("#D1D5DB"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        pauseEpisodeTitleText = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        pauseDescText = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(Color.parseColor("#B4B9C4"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(dpF(2), 1.0f)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        pauseCastLabel = TextView(context).apply {
+            visibility = View.GONE
+            text = "CAST"
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(18)
+            }
+        }
+        pauseCastScroll = HorizontalScrollView(context).apply {
+            visibility = View.GONE
+            isHorizontalScrollBarEnabled = false
+            isFocusable = false
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        pauseCastRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(2), dp(4), dp(8), dp(4))
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        }
+        pauseCastScroll.addView(pauseCastRow)
+
+        pauseMetaContainer.addView(pauseWatchingLabel)
+        pauseMetaContainer.addView(pauseLogoImage)
+        pauseMetaContainer.addView(pauseTitleText)
+        pauseMetaContainer.addView(pauseMetaSubtitleText)
+        pauseMetaContainer.addView(pauseEpisodeTitleText)
+        pauseMetaContainer.addView(pauseDescText)
+        pauseMetaContainer.addView(pauseCastLabel)
+        pauseMetaContainer.addView(pauseCastScroll)
+
+        // Cast member detail sub-view (opened only when user selects a cast pill)
+        pauseCastDetailContainer = LinearLayout(context).apply {
+            visibility = View.GONE
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LayoutParams(dp(640), LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
+                leftMargin = dp(48)
+                bottomMargin = dp(48)
+            }
+        }
+        pauseCastBackBtn = TextView(context).apply {
+            id = View.generateViewId()
+            text = "←  Back to details"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
+            setPadding(dp(16), dp(9), dp(16), dp(9))
+            background = buildPauseChipBg(focused = false)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+            setOnFocusChangeListener { v, hasFocus ->
+                v.background = buildPauseChipBg(focused = hasFocus)
+                val s = if (hasFocus) 1.04f else 1.0f
+                v.animate().scaleX(s).scaleY(s).setDuration(80L).start()
+            }
+            setOnClickListener {
+                closeCastDetail()
+            }
+        }
+        val pauseCastDetailRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(20)
+            }
+        }
+        val castPhotoCard = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1A1B24"))
+                cornerRadius = dpF(14)
+                setStroke(dp(1), Color.argb(38, 255, 255, 255))
+            }
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dpF(14))
+                }
+            }
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(dp(140), dp(210))
+        }
+        pauseCastPhotoFallback = TextView(context).apply {
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#C4B5FD"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        pauseCastPhotoImage = ImageView(context).apply {
+            visibility = View.GONE
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        castPhotoCard.addView(pauseCastPhotoFallback)
+        castPhotoCard.addView(pauseCastPhotoImage)
+
+        val castDetailTextCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(24)
+            }
+        }
+        pauseCastDetailName = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        pauseCastDetailRole = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(Color.parseColor("#B4B9C4"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        castDetailTextCol.addView(pauseCastDetailName)
+        castDetailTextCol.addView(pauseCastDetailRole)
+        pauseCastDetailRow.addView(castPhotoCard)
+        pauseCastDetailRow.addView(castDetailTextCol)
+
+        pauseCastDetailContainer.addView(pauseCastBackBtn)
+        pauseCastDetailContainer.addView(pauseCastDetailRow)
+
+        pauseOverlayContainer.addView(pauseOverlayFocusAnchor)
+        pauseOverlayContainer.addView(pauseLeftScrim)
+        pauseOverlayContainer.addView(pauseBottomScrim)
+        pauseOverlayContainer.addView(pauseClockText)
+        pauseOverlayContainer.addView(pauseMetaContainer)
+        pauseOverlayContainer.addView(pauseCastDetailContainer)
+        addView(pauseOverlayContainer)
 
         // ---- NuvioTV-style Top-Right Time Left & Ends-At Clock Overlay ----
         topClockCard = LinearLayout(context).apply {
@@ -1245,6 +1569,35 @@ class VegaPlayerOverlayView(
         listener.onRequestPlayerRelayout()
     }
 
+    fun setPauseMetadata(meta: VegaPauseMetadata) {
+        this.pauseMetadata = meta
+        if (selectedCastMember != null) {
+            val match = meta.cast.firstOrNull {
+                it.name == selectedCastMember?.name && it.character == selectedCastMember?.character
+            }
+            if (match == null) {
+                selectedCastMember = null
+            }
+        }
+        bindPauseMetadataViews()
+        if (pauseOverlayVisible) {
+            if (selectedCastMember == null) {
+                renderPauseLogo()
+            } else {
+                selectedCastMember?.let { renderCastDetail(it) }
+            }
+        }
+    }
+
+    fun setHasLoadedPlayback(loaded: Boolean) {
+        this.hasLoadedPlayback = loaded
+        if (!loaded) {
+            cancelPauseOverlay(requestRootFocus = false, notify = true)
+        } else if (isPaused) {
+            schedulePauseOverlay()
+        }
+    }
+
     fun updatePlaybackState(
         paused: Boolean,
         positionSec: Double,
@@ -1263,6 +1616,14 @@ class VegaPlayerOverlayView(
 
         if (pausedChanged) {
             updatePlayPauseButtonIcon()
+            if (paused) {
+                schedulePauseOverlay()
+            } else {
+                cancelPauseOverlay(
+                    requestRootFocus = !overlaySuppressed && !controlsVisible && activeDialog == ActiveDialog.NONE,
+                    notify = true,
+                )
+            }
         }
 
         seekBarView.durationSec = this.durationSec
@@ -1323,11 +1684,14 @@ class VegaPlayerOverlayView(
         if (!nativeControlsEnabled || overlaySuppressed) return
         hideSeekOverlay()
         hideSubtitleDelayOverlay(requestRootFocus = false, notify = false)
+        hidePauseOverlay(requestRootFocus = false, notify = false)
         if (!controlsVisible) {
             controlsVisible = true
             controlsContainer.visibility = View.VISIBLE
             notifyVisibilityChanged()
             listener.onRequestPlayerRelayout()
+        } else {
+            notifyVisibilityChanged()
         }
         rebuildButtonFocusChain()
         resetInactivityTimer()
@@ -1347,12 +1711,17 @@ class VegaPlayerOverlayView(
             closeDialog()
         }
         hideSubtitleDelayOverlay(requestRootFocus = false, notify = false)
-        hideControlsInternal(requestRootFocus = !overlaySuppressed, notify = true)
+        hideControlsInternal(requestRootFocus = !overlaySuppressed && !pauseOverlayVisible, notify = true)
     }
 
     fun requestPlayerFocusIfUnfocused() {
         if (!nativeControlsEnabled || overlaySuppressed) return
-        if (activeDialog == ActiveDialog.NONE && !subtitleDelayOverlayVisible && !controlsVisible && !hasFocus()) {
+        if (activeDialog == ActiveDialog.NONE &&
+            !subtitleDelayOverlayVisible &&
+            !pauseOverlayVisible &&
+            !controlsVisible &&
+            !hasFocus()
+        ) {
             playerFocusAnchor.requestFocus()
         }
     }
@@ -1370,6 +1739,10 @@ class VegaPlayerOverlayView(
         handler.removeCallbacks(seekOverlayHideRunnable)
         handler.removeCallbacks(subtitleDelayHideRunnable)
         handler.removeCallbacks(clockTickRunnable)
+        handler.removeCallbacks(pauseOverlayDelayRunnable)
+        handler.removeCallbacks(pauseClockRunnable)
+        pauseLogoImage.dispose()
+        pauseCastPhotoImage.dispose()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -1392,6 +1765,18 @@ class VegaPlayerOverlayView(
             if (delayLp != null && delayLp.width != delayTargetWidth) {
                 delayLp.width = delayTargetWidth
                 subtitleDelayCard.layoutParams = delayLp
+            }
+
+            val pauseMetaTargetWidth = (w * 0.62f).roundToInt().coerceAtLeast(dp(360))
+            val pauseMetaLp = pauseMetaContainer.layoutParams as? LayoutParams
+            if (pauseMetaLp != null && pauseMetaLp.width != pauseMetaTargetWidth) {
+                pauseMetaLp.width = pauseMetaTargetWidth
+                pauseMetaContainer.layoutParams = pauseMetaLp
+            }
+            val pauseCastLp = pauseCastDetailContainer.layoutParams as? LayoutParams
+            if (pauseCastLp != null && pauseCastLp.width != pauseMetaTargetWidth) {
+                pauseCastLp.width = pauseMetaTargetWidth
+                pauseCastDetailContainer.layoutParams = pauseCastLp
             }
         }
     }
@@ -1426,6 +1811,16 @@ class VegaPlayerOverlayView(
                     }
                     subtitleDelayOverlayVisible -> {
                         hideSubtitleDelayOverlay(requestRootFocus = true, notify = true)
+                        consumedBackDown = true
+                        return true
+                    }
+                    pauseOverlayVisible && selectedCastMember != null -> {
+                        closeCastDetail()
+                        consumedBackDown = true
+                        return true
+                    }
+                    pauseOverlayVisible -> {
+                        hidePauseOverlay(requestRootFocus = true, notify = true)
                         consumedBackDown = true
                         return true
                     }
@@ -1550,6 +1945,105 @@ class VegaPlayerOverlayView(
             return super.dispatchKeyEvent(event)
         }
 
+        // NuvioTV-style "You're watching" Pause Overlay owns D-pad while visible.
+        if (pauseOverlayVisible) {
+            if (selectedCastMember != null) {
+                return when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (event.repeatCount == 0) {
+                            consumedConfirmDown = true
+                            closeCastDetail()
+                        }
+                        true
+                    }
+                    else -> {
+                        if (!pauseCastBackBtn.isFocused) pauseCastBackBtn.requestFocus()
+                        true
+                    }
+                }
+            }
+
+            val focusedChipIdx = pauseCastChips.indexOfFirst { it.isFocused }
+            if (focusedChipIdx >= 0) {
+                return when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        pauseOverlayFocusAnchor.requestFocus()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (focusedChipIdx > 0) {
+                            val nextChip = pauseCastChips[focusedChipIdx - 1]
+                            nextChip.requestFocus()
+                            ensureCastChipVisible(nextChip)
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (focusedChipIdx + 1 < pauseCastChips.size) {
+                            val nextChip = pauseCastChips[focusedChipIdx + 1]
+                            nextChip.requestFocus()
+                            ensureCastChipVisible(nextChip)
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (event.repeatCount == 0) {
+                            consumedConfirmDown = true
+                            pauseCastChips[focusedChipIdx].performClick()
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> true
+                    else -> true
+                }
+            }
+
+            return when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    hidePauseOverlay(requestRootFocus = false, notify = true)
+                    showControls()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (pauseCastChips.isNotEmpty()) {
+                        pauseCastChips[0].requestFocus()
+                        ensureCastChipVisible(pauseCastChips[0])
+                    } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                        hidePauseOverlay(requestRootFocus = false, notify = true)
+                        showControls()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (pauseCastChips.isNotEmpty()) {
+                        pauseCastChips[0].requestFocus()
+                        ensureCastChipVisible(pauseCastChips[0])
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.repeatCount > 0) {
+                        consumedConfirmDown = true
+                        return true
+                    }
+                    consumedConfirmDown = true
+                    hidePauseOverlay(requestRootFocus = true, notify = true)
+                    if (isPaused) {
+                        togglePlayPause()
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
+
         // Controls hidden -> OK toggles play/pause immediately; L/R seeks; Up/Down shows controls bar.
         if (!controlsVisible) {
             return when (keyCode) {
@@ -1630,10 +2124,24 @@ class VegaPlayerOverlayView(
         val nextPaused = !isPaused
         isPaused = nextPaused
         updatePlayPauseButtonIcon()
+        if (nextPaused) {
+            schedulePauseOverlay()
+        } else {
+            cancelPauseOverlay(
+                requestRootFocus = !overlaySuppressed && !controlsVisible && activeDialog == ActiveDialog.NONE,
+                notify = true,
+            )
+        }
         listener.onTogglePlayPause(nextPaused)
     }
 
     private fun stepSeek(direction: Int, showSeekPopup: Boolean) {
+        if (pauseOverlayVisible) {
+            hidePauseOverlay(requestRootFocus = !controlsVisible && !overlaySuppressed, notify = true)
+        }
+        if (isPaused) {
+            schedulePauseOverlay()
+        }
         val now = SystemClock.uptimeMillis()
         val isRapid = now - lastSeekKeyTimeMs < 480L
         seekStreak = if (isRapid) seekStreak + 1 else 1
@@ -1706,6 +2214,9 @@ class VegaPlayerOverlayView(
         if (controlsVisible && activeDialog == ActiveDialog.NONE) {
             handler.postDelayed(inactivityHideRunnable, 3500L)
         }
+        if (isPaused) {
+            schedulePauseOverlay()
+        }
     }
 
     private fun hideControlsInternal(requestRootFocus: Boolean, notify: Boolean) {
@@ -1714,7 +2225,7 @@ class VegaPlayerOverlayView(
         controlsVisible = false
         controlsContainer.visibility = View.GONE
         updateTopClockOverlay()
-        if (requestRootFocus && nativeControlsEnabled && !overlaySuppressed) {
+        if (requestRootFocus && nativeControlsEnabled && !overlaySuppressed && !pauseOverlayVisible) {
             post { playerFocusAnchor.requestFocus() }
         }
         if (notify && wasVisible) {
@@ -1725,7 +2236,7 @@ class VegaPlayerOverlayView(
     private fun notifyVisibilityChanged() {
         listener.onVisibilityChanged(
             controlsVisible,
-            activeDialog != ActiveDialog.NONE || subtitleDelayOverlayVisible,
+            activeDialog != ActiveDialog.NONE || subtitleDelayOverlayVisible || pauseOverlayVisible,
         )
     }
 
@@ -1945,6 +2456,7 @@ class VegaPlayerOverlayView(
 
     private fun openDialog(dialog: ActiveDialog, trigger: View) {
         handler.removeCallbacks(inactivityHideRunnable)
+        cancelPauseOverlay(requestRootFocus = false, notify = false)
         activeDialog = dialog
         dialogAddonId = null
         lastDialogTriggerView = trigger
@@ -1968,8 +2480,11 @@ class VegaPlayerOverlayView(
             resetInactivityTimer()
             val target = lastDialogTriggerView?.takeIf { it.visibility == View.VISIBLE } ?: playPauseBtn
             post { target.requestFocus() }
-        } else if (!overlaySuppressed && !subtitleDelayOverlayVisible) {
+        } else if (!overlaySuppressed && !subtitleDelayOverlayVisible && !pauseOverlayVisible) {
             post { playerFocusAnchor.requestFocus() }
+        }
+        if (isPaused) {
+            schedulePauseOverlay()
         }
         listener.onRequestPlayerRelayout()
     }
@@ -2307,6 +2822,7 @@ class VegaPlayerOverlayView(
     private fun showSubtitleDelayOverlay() {
         if (!nativeControlsEnabled || overlaySuppressed) return
         handler.removeCallbacks(inactivityHideRunnable)
+        cancelPauseOverlay(requestRootFocus = false, notify = false)
         subtitleDelayOverlayVisible = true
         if (activeDialog != ActiveDialog.NONE) {
             closeDialog()
@@ -2330,8 +2846,11 @@ class VegaPlayerOverlayView(
         subtitleDelayOverlayVisible = false
         subtitleDelayCard.visibility = View.GONE
         updateTopClockOverlay()
-        if (requestRootFocus && nativeControlsEnabled && !overlaySuppressed) {
+        if (requestRootFocus && nativeControlsEnabled && !overlaySuppressed && !pauseOverlayVisible) {
             post { playerFocusAnchor.requestFocus() }
+        }
+        if (isPaused) {
+            schedulePauseOverlay()
         }
         if (notify && wasVisible) {
             notifyVisibilityChanged()
@@ -2589,6 +3108,7 @@ class VegaPlayerOverlayView(
         val shouldShow = nativeControlsEnabled &&
             !overlaySuppressed &&
             controlsVisible &&
+            !pauseOverlayVisible &&
             activeDialog == ActiveDialog.NONE &&
             !subtitleDelayOverlayVisible
         if (!shouldShow) {
@@ -2615,6 +3135,351 @@ class VegaPlayerOverlayView(
         topClockCard.visibility = View.VISIBLE
         val nextDelayMs = (1_000L - (nowMs % 1_000L)).coerceAtLeast(250L)
         handler.postDelayed(clockTickRunnable, nextDelayMs)
+    }
+
+    // ---- NuvioTV "You're watching" Pause Overlay Helpers ------------------
+
+    private fun canSchedulePauseOverlay(): Boolean {
+        return nativeControlsEnabled &&
+            !overlaySuppressed &&
+            hasLoadedPlayback &&
+            isPaused &&
+            activeDialog == ActiveDialog.NONE &&
+            !subtitleDelayOverlayVisible
+    }
+
+    private fun schedulePauseOverlay() {
+        handler.removeCallbacks(pauseOverlayDelayRunnable)
+        if (canSchedulePauseOverlay() && !pauseOverlayVisible) {
+            handler.postDelayed(pauseOverlayDelayRunnable, PAUSE_OVERLAY_DELAY_MS)
+        }
+    }
+
+    private fun cancelPauseOverlay(requestRootFocus: Boolean, notify: Boolean) {
+        handler.removeCallbacks(pauseOverlayDelayRunnable)
+        if (pauseOverlayVisible) {
+            hidePauseOverlay(requestRootFocus = requestRootFocus, notify = notify)
+        }
+    }
+
+    private fun showPauseOverlay() {
+        if (!canSchedulePauseOverlay()) return
+        handler.removeCallbacks(inactivityHideRunnable)
+        handler.removeCallbacks(pauseOverlayDelayRunnable)
+        hideSeekOverlay()
+        if (controlsVisible) {
+            hideControlsInternal(requestRootFocus = false, notify = false)
+        }
+
+        selectedCastMember = null
+        pauseOverlayVisible = true
+        pauseCastDetailContainer.visibility = View.GONE
+        pauseMetaContainer.visibility = View.VISIBLE
+        bindPauseMetadataViews()
+        renderPauseLogo()
+        updatePauseClockText()
+
+        pauseOverlayContainer.animate().cancel()
+        pauseOverlayContainer.alpha = 0f
+        pauseOverlayContainer.visibility = View.VISIBLE
+        pauseOverlayContainer.animate().alpha(1f).setDuration(250L).start()
+
+        notifyVisibilityChanged()
+        listener.onRequestPlayerRelayout()
+        post {
+            if (pauseOverlayVisible && selectedCastMember == null) {
+                pauseOverlayFocusAnchor.requestFocus()
+            }
+        }
+    }
+
+    private fun hidePauseOverlay(requestRootFocus: Boolean, notify: Boolean) {
+        handler.removeCallbacks(pauseClockRunnable)
+        val wasVisible = pauseOverlayVisible
+        pauseOverlayVisible = false
+        selectedCastMember = null
+        activeLogoUrlRequest = ""
+        activeCastPhotoUrlRequest = ""
+
+        pauseOverlayContainer.animate().cancel()
+        pauseOverlayContainer.visibility = View.GONE
+        pauseOverlayContainer.alpha = 1f
+        pauseCastDetailContainer.visibility = View.GONE
+        pauseMetaContainer.visibility = View.VISIBLE
+        pauseLogoImage.dispose()
+        pauseLogoImage.setImageDrawable(null)
+        pauseCastPhotoImage.dispose()
+        pauseCastPhotoImage.setImageDrawable(null)
+
+        if (requestRootFocus &&
+            nativeControlsEnabled &&
+            !overlaySuppressed &&
+            !controlsVisible &&
+            !subtitleDelayOverlayVisible &&
+            activeDialog == ActiveDialog.NONE
+        ) {
+            post { playerFocusAnchor.requestFocus() }
+        }
+        if (notify && wasVisible) {
+            notifyVisibilityChanged()
+            listener.onRequestPlayerRelayout()
+        }
+    }
+
+    private fun bindPauseMetadataViews() {
+        val fallbackTitle = pauseMetadata.title.ifBlank { mediaTitle }
+        if (pauseMetadata.logoUrl.isBlank()) {
+            pauseLogoImage.visibility = View.GONE
+            pauseTitleText.text = fallbackTitle
+            pauseTitleText.visibility = if (fallbackTitle.isNotBlank()) View.VISIBLE else View.GONE
+        } else if (pauseLogoImage.visibility != View.VISIBLE) {
+            pauseTitleText.text = fallbackTitle
+            pauseTitleText.visibility = if (fallbackTitle.isNotBlank()) View.VISIBLE else View.GONE
+        }
+
+        val epLabel = formatEpisodeLabel(pauseMetadata.season, pauseMetadata.episode)
+        val subParts = listOfNotNull(
+            pauseMetadata.year.takeIf { it.isNotBlank() },
+            epLabel.takeIf { it.isNotBlank() },
+        )
+        if (subParts.isNotEmpty()) {
+            pauseMetaSubtitleText.text = subParts.joinToString("  •  ")
+            pauseMetaSubtitleText.visibility = View.VISIBLE
+        } else {
+            pauseMetaSubtitleText.visibility = View.GONE
+        }
+
+        if (pauseMetadata.episodeTitle.isNotBlank()) {
+            pauseEpisodeTitleText.text = pauseMetadata.episodeTitle
+            pauseEpisodeTitleText.visibility = View.VISIBLE
+        } else {
+            pauseEpisodeTitleText.visibility = View.GONE
+        }
+
+        if (pauseMetadata.description.isNotBlank()) {
+            pauseDescText.text = pauseMetadata.description
+            pauseDescText.visibility = View.VISIBLE
+        } else {
+            pauseDescText.visibility = View.GONE
+        }
+
+        pauseCastRow.removeAllViews()
+        pauseCastChips.clear()
+        val castList = pauseMetadata.cast.filter { it.name.isNotBlank() }.take(8)
+        if (castList.isEmpty()) {
+            pauseCastLabel.visibility = View.GONE
+            pauseCastScroll.visibility = View.GONE
+        } else {
+            pauseCastLabel.visibility = View.VISIBLE
+            pauseCastScroll.visibility = View.VISIBLE
+            castList.forEach { member ->
+                val chip = TextView(context).apply {
+                    id = View.generateViewId()
+                    text = member.name
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    isClickable = true
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                    background = buildPauseChipBg(focused = false)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LayoutParams.WRAP_CONTENT,
+                        LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        rightMargin = dp(8)
+                    }
+                    setOnFocusChangeListener { v, hasFocus ->
+                        v.background = buildPauseChipBg(focused = hasFocus)
+                        val s = if (hasFocus) 1.04f else 1.0f
+                        v.animate().scaleX(s).scaleY(s).setDuration(80L).start()
+                    }
+                    setOnClickListener {
+                        openCastDetail(member)
+                    }
+                }
+                pauseCastRow.addView(chip)
+                pauseCastChips.add(chip)
+            }
+            pauseCastChips.forEachIndexed { idx, chip ->
+                chip.nextFocusUpId = pauseOverlayFocusAnchor.id
+                chip.nextFocusDownId = chip.id
+                chip.nextFocusLeftId = if (idx > 0) pauseCastChips[idx - 1].id else chip.id
+                chip.nextFocusRightId = if (idx + 1 < pauseCastChips.size) pauseCastChips[idx + 1].id else chip.id
+            }
+        }
+    }
+
+    private fun renderPauseLogo() {
+        val url = pauseMetadata.logoUrl.trim()
+        val fallbackTitle = pauseMetadata.title.ifBlank { mediaTitle }
+        pauseLogoImage.dispose()
+        activeLogoUrlRequest = url
+        if (url.isEmpty()) {
+            pauseLogoImage.setImageDrawable(null)
+            pauseLogoImage.visibility = View.GONE
+            pauseTitleText.text = fallbackTitle
+            pauseTitleText.visibility = if (fallbackTitle.isNotBlank()) View.VISIBLE else View.GONE
+            return
+        }
+        pauseLogoImage.visibility = View.GONE
+        pauseTitleText.text = fallbackTitle
+        pauseTitleText.visibility = if (fallbackTitle.isNotBlank()) View.VISIBLE else View.GONE
+
+        val req = ImageRequest.Builder(context)
+            .data(url)
+            .size(dp(480), dp(140))
+            .listener(
+                onSuccess = { _, _ ->
+                    if (pauseOverlayVisible && activeLogoUrlRequest == url) {
+                        pauseLogoImage.visibility = View.VISIBLE
+                        pauseTitleText.visibility = View.GONE
+                    }
+                },
+                onError = { _, _ ->
+                    if (activeLogoUrlRequest == url) {
+                        pauseLogoImage.visibility = View.GONE
+                        pauseTitleText.text = fallbackTitle
+                        pauseTitleText.visibility = if (fallbackTitle.isNotBlank()) View.VISIBLE else View.GONE
+                    }
+                },
+            )
+            .target(pauseLogoImage)
+            .build()
+        getSharedImageLoader(context).enqueue(req)
+    }
+
+    private fun openCastDetail(member: VegaPauseCastMember) {
+        if (!pauseOverlayVisible) return
+        selectedCastMember = member
+        pauseMetaContainer.visibility = View.GONE
+        pauseCastDetailContainer.visibility = View.VISIBLE
+        renderCastDetail(member)
+        post {
+            if (pauseOverlayVisible && selectedCastMember != null) {
+                pauseCastBackBtn.requestFocus()
+            }
+        }
+    }
+
+    private fun closeCastDetail() {
+        val previous = selectedCastMember
+        selectedCastMember = null
+        activeCastPhotoUrlRequest = ""
+        pauseCastPhotoImage.dispose()
+        pauseCastPhotoImage.setImageDrawable(null)
+        pauseCastDetailContainer.visibility = View.GONE
+        pauseMetaContainer.visibility = View.VISIBLE
+
+        post {
+            if (pauseOverlayVisible && selectedCastMember == null) {
+                val idx = if (previous != null) {
+                    pauseMetadata.cast.indexOfFirst { it.name == previous.name && it.character == previous.character }
+                } else {
+                    -1
+                }
+                val target = if (idx in pauseCastChips.indices) pauseCastChips[idx] else pauseOverlayFocusAnchor
+                target.requestFocus()
+                if (target in pauseCastChips) {
+                    ensureCastChipVisible(target)
+                }
+            }
+        }
+    }
+
+    private fun renderCastDetail(member: VegaPauseCastMember) {
+        pauseCastDetailName.text = member.name
+        if (member.character.isNotBlank()) {
+            pauseCastDetailRole.text = "As ${member.character}"
+            pauseCastDetailRole.visibility = View.VISIBLE
+        } else {
+            pauseCastDetailRole.visibility = View.GONE
+        }
+
+        val initials = member.name
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+            .joinToString("")
+        pauseCastPhotoFallback.text = initials.ifEmpty { "?" }
+
+        val url = member.photo.trim()
+        pauseCastPhotoImage.dispose()
+        activeCastPhotoUrlRequest = url
+        if (url.isEmpty()) {
+            pauseCastPhotoImage.setImageDrawable(null)
+            pauseCastPhotoImage.visibility = View.GONE
+            pauseCastPhotoFallback.visibility = View.VISIBLE
+            return
+        }
+        pauseCastPhotoImage.visibility = View.GONE
+        pauseCastPhotoFallback.visibility = View.VISIBLE
+        val req = ImageRequest.Builder(context)
+            .data(url)
+            .size(dp(280), dp(420))
+            .listener(
+                onSuccess = { _, _ ->
+                    if (pauseOverlayVisible && selectedCastMember != null && activeCastPhotoUrlRequest == url) {
+                        pauseCastPhotoImage.visibility = View.VISIBLE
+                        pauseCastPhotoFallback.visibility = View.GONE
+                    }
+                },
+                onError = { _, _ ->
+                    if (activeCastPhotoUrlRequest == url) {
+                        pauseCastPhotoImage.visibility = View.GONE
+                        pauseCastPhotoFallback.visibility = View.VISIBLE
+                    }
+                },
+            )
+            .target(pauseCastPhotoImage)
+            .build()
+        getSharedImageLoader(context).enqueue(req)
+    }
+
+    private fun ensureCastChipVisible(chip: View) {
+        pauseCastScroll.post {
+            val scrollX = pauseCastScroll.scrollX
+            val viewWidth = pauseCastScroll.width
+            if (viewWidth <= 0) return@post
+            val margin = dp(24)
+            if (chip.left < scrollX + margin) {
+                pauseCastScroll.smoothScrollTo(max(0, chip.left - margin), 0)
+            } else if (chip.right > scrollX + viewWidth - margin) {
+                pauseCastScroll.smoothScrollTo(max(0, chip.right - viewWidth + margin), 0)
+            }
+        }
+    }
+
+    private fun updatePauseClockText() {
+        handler.removeCallbacks(pauseClockRunnable)
+        if (!pauseOverlayVisible) return
+        val nowMs = System.currentTimeMillis()
+        pauseClockText.text = DateFormat.getTimeFormat(context).format(Date(nowMs))
+        val nextMinuteDelayMs = (60_000L - (nowMs % 60_000L)).coerceAtLeast(1_000L)
+        handler.postDelayed(pauseClockRunnable, nextMinuteDelayMs)
+    }
+
+    private fun buildPauseChipBg(focused: Boolean): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(if (focused) Color.argb(68, 255, 255, 255) else Color.argb(28, 255, 255, 255))
+            cornerRadius = dpF(16)
+            if (focused) {
+                setStroke(dp(2), Color.WHITE)
+            } else {
+                setStroke(dp(1), Color.argb(38, 255, 255, 255))
+            }
+        }
+    }
+
+    private fun formatEpisodeLabel(season: Int?, episode: Int?): String {
+        return when {
+            season != null && episode != null -> "S$season E$episode"
+            episode != null -> "E$episode"
+            season != null -> "S$season"
+            else -> ""
+        }
     }
 
     private fun formatTimeLeft(remainingMs: Long): String {
@@ -2750,6 +3615,20 @@ class VegaPlayerOverlayView(
         private const val SUBTITLE_DELAY_MAX_MS = 180_000
         private const val SUBTITLE_DELAY_STEP_MS = 100
         private const val SUBTITLE_DELAY_OVERLAY_TIMEOUT_MS = 20_000L
+        private const val PAUSE_OVERLAY_DELAY_MS = 5_000L
+
+        @Volatile
+        private var sharedImageLoader: ImageLoader? = null
+
+        private fun getSharedImageLoader(context: Context): ImageLoader {
+            return sharedImageLoader ?: synchronized(this) {
+                sharedImageLoader ?: ImageLoader.Builder(context.applicationContext)
+                    .okHttpClient { OkHttpClientProvider.getOkHttpClient() }
+                    .crossfade(true)
+                    .build()
+                    .also { sharedImageLoader = it }
+            }
+        }
 
         private val KNOWN_LANGUAGES = mapOf(
             "en" to "English", "eng" to "English",

@@ -89,6 +89,23 @@ export interface VegaPlayerRef {
   focusPlayer: () => void;
 }
 
+export interface VegaPauseCastMember {
+  name: string;
+  character?: string;
+  photo?: string;
+}
+
+export interface VegaPauseMetadata {
+  title?: string;
+  logoUrl?: string;
+  year?: string;
+  season?: number;
+  episode?: number;
+  episodeTitle?: string;
+  description?: string;
+  cast?: VegaPauseCastMember[];
+}
+
 export interface VegaPlayerProps {
   source: VegaPlayerSource;
   style?: StyleProp<ViewStyle>;
@@ -121,6 +138,7 @@ export interface VegaPlayerProps {
   subtitleAddons?: VegaSubtitleAddonEntry[];
   addonSubtitlesState?: VegaAddonSubtitlesState;
   subtitleOffsetMs?: number;
+  pauseMetadata?: VegaPauseMetadata;
   onLoad?: (data: any) => void;
   onProgress?: (data: {
     currentTime: number;

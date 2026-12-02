@@ -322,6 +322,9 @@ interface TVPlayerScreenProps {
   // the Skip Intro/Recap popup simply never appears.
   mediaTitle?: string;
   mediaYear?: string | number;
+  logoUrl?: string;
+  mediaSynopsis?: string;
+  cast?: { name: string; character?: string; photo?: string }[];
   startPosition?: number;
   // Present only when this stream was launched from the Discover screen's
   // page-2 results inspector -- threaded straight through to whatever
@@ -358,6 +361,9 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
   imdbId,
   mediaTitle,
   mediaYear,
+  logoUrl,
+  mediaSynopsis,
+  cast,
   startPosition,
   discoverSource,
   onSelectNextEpisode,
@@ -1487,6 +1493,24 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
     [addonPanel, addonSubsLoading, addonSubsError, addonSubs, selectedAddonSubTitle]
   );
 
+  const pauseMetadata = useMemo(() => {
+    const ep = episodes[currentEpisodeIndex];
+    const cleanYear = mediaYear
+      ? String(mediaYear).match(/(19|20)\d{2}/)?.[0] || String(mediaYear)
+      : undefined;
+    const epTitle = ep?.title && ep.title !== title ? ep.title : undefined;
+    return {
+      title: mediaTitle || title,
+      logoUrl,
+      year: cleanYear,
+      season: ep?.season,
+      episode: ep?.episodeNumber,
+      episodeTitle: epTitle,
+      description: ep?.synopsis || mediaSynopsis,
+      cast: cast?.slice(0, 8),
+    };
+  }, [episodes, currentEpisodeIndex, mediaTitle, title, logoUrl, mediaYear, mediaSynopsis, cast]);
+
   const overlaySuppressed = showEpisodesList || showNextUpPopup || Boolean(activeSkipPopup);
 
   return (
@@ -1530,6 +1554,7 @@ export const TVPlayerScreen: React.FC<TVPlayerScreenProps> = ({
         subtitleAddons={nativeSubtitleAddons}
         addonSubtitlesState={nativeAddonSubtitlesState}
         subtitleOffsetMs={subtitleOffsetMs}
+        pauseMetadata={pauseMetadata}
         onTogglePause={({ paused: nextPaused }) => {
           setPaused(nextPaused);
           if (nextPaused) {

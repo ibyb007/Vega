@@ -616,6 +616,59 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         setSubtitleOffsetMsInternal(offsetMs, updateOverlay = true)
     }
 
+    fun setPauseMetadataProp(map: ReadableMap?) {
+        if (map == null) {
+            overlayView.setPauseMetadata(VegaPauseMetadata())
+            return
+        }
+        val castList = mutableListOf<VegaPauseCastMember>()
+        val castArr = if (map.hasKey("cast") && !map.isNull("cast")) map.getArray("cast") else null
+        if (castArr != null) {
+            for (i in 0 until castArr.size()) {
+                val c = castArr.getMap(i) ?: continue
+                val name = c.getString("name")?.trim().orEmpty()
+                if (name.isEmpty()) continue
+                castList.add(
+                    VegaPauseCastMember(
+                        name = name,
+                        character = if (c.hasKey("character") && !c.isNull("character")) {
+                            c.getString("character")?.trim().orEmpty()
+                        } else {
+                            ""
+                        },
+                        photo = if (c.hasKey("photo") && !c.isNull("photo")) {
+                            c.getString("photo")?.trim().orEmpty()
+                        } else {
+                            ""
+                        },
+                    ),
+                )
+            }
+        }
+        val season = if (map.hasKey("season") && !map.isNull("season")) map.getInt("season") else null
+        val episode = if (map.hasKey("episode") && !map.isNull("episode")) map.getInt("episode") else null
+        overlayView.setPauseMetadata(
+            VegaPauseMetadata(
+                title = if (map.hasKey("title") && !map.isNull("title")) map.getString("title").orEmpty() else "",
+                logoUrl = if (map.hasKey("logoUrl") && !map.isNull("logoUrl")) map.getString("logoUrl").orEmpty() else "",
+                year = if (map.hasKey("year") && !map.isNull("year")) map.getString("year").orEmpty() else "",
+                season = season,
+                episode = episode,
+                episodeTitle = if (map.hasKey("episodeTitle") && !map.isNull("episodeTitle")) {
+                    map.getString("episodeTitle").orEmpty()
+                } else {
+                    ""
+                },
+                description = if (map.hasKey("description") && !map.isNull("description")) {
+                    map.getString("description").orEmpty()
+                } else {
+                    ""
+                },
+                cast = castList,
+            ),
+        )
+    }
+
     private fun setSubtitleOffsetMsInternal(offsetMs: Int, updateOverlay: Boolean) {
         val clamped = offsetMs.coerceIn(-180_000, 180_000)
         subtitleOffsetMs = clamped
@@ -737,6 +790,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
         val exo = player ?: return
 
         loadNotifiedForCurrentSource = false
+        overlayView.setHasLoadedPlayback(false)
         hasRetriedUnsupportedAudio = false
         isPrepared = true
         subtitleOverlay.setCues(emptyList())
@@ -957,6 +1011,7 @@ class VegaPlayerView(private val reactContext: ThemedReactContext) :
                     emitBuffer(false)
                     if (!loadNotifiedForCurrentSource) {
                         loadNotifiedForCurrentSource = true
+                        overlayView.setHasLoadedPlayback(true)
                         applyTrackSelection(C.TRACK_TYPE_VIDEO, selectedVideoTrack)
                         applyTrackSelection(C.TRACK_TYPE_AUDIO, selectedAudioTrack)
                         applyTrackSelection(C.TRACK_TYPE_TEXT, selectedTextTrack)

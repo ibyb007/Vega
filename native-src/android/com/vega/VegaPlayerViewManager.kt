@@ -176,6 +176,11 @@ class VegaPlayerViewManager : SimpleViewManager<VegaPlayerView>() {
         view.setSubtitleOffsetMsProp(offsetMs)
     }
 
+    @ReactProp(name = "pauseMetadata")
+    fun setPauseMetadata(view: VegaPlayerView, map: ReadableMap?) {
+        view.setPauseMetadataProp(map)
+    }
+
     override fun receiveCommand(root: VegaPlayerView, commandId: String, args: ReadableArray?) {
         when (commandId) {
             "seek" -> {

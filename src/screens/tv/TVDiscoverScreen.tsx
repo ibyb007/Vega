@@ -2118,6 +2118,29 @@ export const TVDiscoverScreen: React.FC<TVDiscoverScreenProps> = ({
             ),
           mediaTitle: resultsTarget?.title || sourceInfo?.title,
           mediaYear: resultsTarget?.year,
+          logoUrl: sourceCinemetaMeta?.logo || (resultsTarget as any)?.logo,
+          mediaSynopsis:
+            sourceCinemetaMeta?.description ||
+            resultsTarget?.overview ||
+            sourceInfo?.synopsis,
+          cast: (() => {
+            const rawCast = (sourceCinemetaMeta as any)?.app_extras?.cast;
+            if (Array.isArray(rawCast) && rawCast.length > 0) {
+              return rawCast
+                .filter((p: any) => p && typeof p.name === 'string' && p.name.trim())
+                .slice(0, 8)
+                .map((p: any) => ({
+                  name: p.name.trim(),
+                  character: typeof p.character === 'string' ? p.character.trim() : undefined,
+                  photo: typeof p.photo === 'string' && p.photo ? p.photo : undefined,
+                }));
+            }
+            const names: string[] =
+              sourceCinemetaMeta?.cast?.length
+                ? sourceCinemetaMeta.cast
+                : (resultsTarget as any)?.cast || sourceInfo?.cast || [];
+            return names.filter(Boolean).slice(0, 8).map((name) => ({ name }));
+          })(),
         });
         };
 

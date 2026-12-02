@@ -1297,6 +1297,13 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
           imdbId: info?.imdbId || cinemetaMeta?.imdb_id,
           mediaTitle: cinemetaMeta?.name || info?.title || item?.title,
           mediaYear: providerYear,
+          logoUrl: cinemetaMeta?.logo || info?.logo,
+          mediaSynopsis: cinemetaMeta?.description || info?.synopsis,
+          cast: credits.cast.slice(0, 8).map((c) => ({
+            name: c.name,
+            character: c.role,
+            photo: c.photo,
+          })),
           qualities,
           skip: best.skip,
           headers: best.headers,
@@ -1348,6 +1355,7 @@ export const TVDetailsScreen: React.FC<TVDetailsScreenProps> = ({
       cinemetaSettled,
       movieBoxSeasons,
       providerYear,
+      credits.cast,
     ],
   );
 

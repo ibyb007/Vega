@@ -61,6 +61,9 @@ export interface ActiveStreamPayload {
   // has no tmdbId (see lib/services/tmdbIdResolver.ts).
   mediaTitle?: string;
   mediaYear?: string | number;
+  logoUrl?: string;
+  mediaSynopsis?: string;
+  cast?: { name: string; character?: string; photo?: string }[];
   headers?: Record<string, string>;
   sourceType?: string;
   drm?: StreamDrm;
@@ -399,6 +402,9 @@ export default function App() {
                     imdbId={activeStream.imdbId}
                     mediaTitle={activeStream.mediaTitle}
                     mediaYear={activeStream.mediaYear}
+                    logoUrl={activeStream.logoUrl}
+                    mediaSynopsis={activeStream.mediaSynopsis}
+                    cast={activeStream.cast}
                     startPosition={activeStream.startPosition}
                     discoverSource={activeStream.discoverSource}
                     onSelectNextEpisode={(nextEp) => {
